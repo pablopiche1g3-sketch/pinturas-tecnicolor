@@ -65,12 +65,40 @@ export interface InventoryItem {
   dateAdded: string;
 }
 
+export interface ProjectChatAction {
+  id: string;
+  type: 'update_invoice_item' | 'link_kit_components';
+  summary: string;
+  // Campos para 'update_invoice_item'
+  transactionId?: string;
+  invoiceNumber?: string;
+  entityName?: string;
+  itemIndex?: number;
+  originalDescription?: string;
+  originalQuantity?: number;
+  originalUnitPrice?: number;
+  originalLineTotal?: number;
+  originalMatchedProductCode?: string;
+  newDescription?: string;
+  newQuantity?: number;
+  newUnitPrice?: number;
+  newLineTotal?: number;
+  newMatchedProductCode?: string;
+  // Campos para 'link_kit_components'
+  parentCode?: string;
+  childCodes?: string[];
+  // Estado de ejecución
+  applied?: boolean;
+  appliedAt?: string;
+}
+
 export interface ProjectChatMessage {
   id: string;
   sender: 'user' | 'assistant';
   text: string;
   timestamp: string;
   isInstruction?: boolean;
+  actions?: ProjectChatAction[];
 }
 
 export interface Project {

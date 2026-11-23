@@ -18,7 +18,7 @@ import {
   DialogTrigger,
   DialogFooter
 } from "@/components/ui/dialog"
-import { useLedgerStore, type ProjectProduct, type TransactionItem, type Project, type ProjectDocument, type Transaction, type ProjectChatMessage } from "@/lib/store"
+import { useLedgerStore, type ProjectProduct, type TransactionItem, type Project, type ProjectDocument, type Transaction, type ProjectChatMessage, type ProjectChatAction } from "@/lib/store"
 import { aiJsonKeyMapper, type AiJsonKeyMapperOutput, type AiActionResponse } from "@/ai/flows/ai-json-key-mapper"
 import { aiTenderParser, aiTenderAuditor, aiInvoiceProjectMatcher, type AiTenderParserOutput, type TenderAuditorOutput } from "@/ai/flows/ai-tender-parser"
 import { aiProjectChat } from "@/ai/flows/ai-project-chat"
@@ -1279,11 +1279,46 @@ export default function InstitutionalModule() {
       if (resp.success && resp.data) {
         const newMappings: Record<number, string> = {}
         const newReasons: Record<number, string> = {}
+        const quantityCorrections: Record<number, { qty: number; unitPrice: number; desc?: string }> = {}
 
         resp.data.matches.forEach(m => {
           newMappings[m.invoiceItemIndex] = m.matchedProjectCode
           newReasons[m.invoiceItemIndex] = m.reason
+          if (m.correctedQuantity && m.correctedQuantity > 0) {
+            const origItem = rawItems[m.invoiceItemIndex]
+            const origTotal = Number(origItem?.lineTotal) || (Number(origItem?.quantity || 1) * Number(origItem?.unitPrice || 0))
+            const calcUnitPrice = m.correctedUnitPrice && m.correctedUnitPrice > 0
+              ? Number(m.correctedUnitPrice.toFixed(4))
+              : Number((origTotal / m.correctedQuantity).toFixed(4))
+            quantityCorrections[m.invoiceItemIndex] = {
+              qty: m.correctedQuantity,
+              unitPrice: calcUnitPrice,
+              desc: m.correctedDescription || undefined,
+            }
+          }
         })
+
+        // Si las reglas del proyecto indicaron conversión de cajas/empaques a unidades, aplicarlo en la vista previa
+        if (Object.keys(quantityCorrections).length > 0) {
+          setMappedData(prev => {
+            if (!prev || !prev.items) return prev
+            const updatedItems = prev.items.map((it, idx) => {
+              const corr = quantityCorrections[idx]
+              if (!corr) return it
+              return {
+                ...it,
+                quantity: corr.qty,
+                unitPrice: corr.unitPrice,
+                description: corr.desc || it.description,
+              }
+            })
+            return { ...prev, items: updatedItems }
+          })
+          toast({
+            title: "📦 Conversión de empaque aplicada por IA",
+            description: `Se ajustaron ${Object.keys(quantityCorrections).length} línea(s) a unidades reales según las reglas del proyecto (conservando el total exacto).`,
+          })
+        }
 
         // Rellenar cualquier índice faltante con el primer renglón de la OC
         rawItems.forEach((_, idx) => {
@@ -1504,6 +1539,26 @@ export default function InstitutionalModule() {
         return `Renglón [${ep.code}]: "${ep.description}" (Cant: ${ep.quantity} ${ep.unit || 'U'}${ep.unitPrice ? `, $${ep.unitPrice} c/u` : ''}${ep.parentCode ? `, Insumo de ${ep.parentCode}` : ''})`
       }).join('\n')
 
+      // Facturas reales registradas en este proyecto para que la IA pueda proponer correcciones exactas
+      const projectTxsContext = projectTransactions.map(tx => ({
+        transactionId: tx.id,
+        invoiceNumber: tx.invoiceNumber || 'S/N',
+        numeroControl: tx.numeroControl || '',
+        issueDate: tx.issueDate || '',
+        type: tx.type,
+        entityName: tx.entityName || 'Sin nombre',
+        totalAmount: Number(tx.totalAmount) || 0,
+        items: (tx.items || []).map((it, idx) => ({
+          itemIndex: idx,
+          code: it.code || '',
+          description: it.description || '',
+          quantity: Number(it.quantity) || 0,
+          unitPrice: Number(it.unitPrice) || 0,
+          lineTotal: Number(it.lineTotal) || 0,
+          matchedProductCode: it.matchedProductCode || '',
+        })),
+      }))
+
       const res = await aiProjectChat({
         projectName: currentProject.name,
         purchaseOrder: currentProject.purchaseOrder,
@@ -1516,7 +1571,9 @@ export default function InstitutionalModule() {
           quantity: ep.quantity,
           unitPrice: ep.unitPrice,
           unit: ep.unit,
+          parentCode: ep.parentCode,
         })),
+        transactions: projectTxsContext,
         trackingSummary,
         chatHistory: currentHistory.map(m => ({
           sender: m.sender,
@@ -1526,12 +1583,39 @@ export default function InstitutionalModule() {
       })
 
       if (res.success && res.data) {
+        const mappedActions: ProjectChatAction[] | undefined =
+          res.data.proposedActions && res.data.proposedActions.length > 0
+            ? res.data.proposedActions.map((act, idx) => ({
+                id: `act-${Date.now()}-${idx}-${Math.random().toString(36).substr(2, 4)}`,
+                type: act.type,
+                summary: act.summary,
+                transactionId: act.transactionId,
+                invoiceNumber: act.invoiceNumber,
+                entityName: act.entityName,
+                itemIndex: act.itemIndex,
+                originalDescription: act.originalDescription,
+                originalQuantity: act.originalQuantity,
+                originalUnitPrice: act.originalUnitPrice,
+                originalLineTotal: act.originalLineTotal,
+                originalMatchedProductCode: act.originalMatchedProductCode,
+                newDescription: act.newDescription,
+                newQuantity: act.newQuantity,
+                newUnitPrice: act.newUnitPrice,
+                newLineTotal: act.newLineTotal,
+                newMatchedProductCode: act.newMatchedProductCode,
+                parentCode: act.parentCode,
+                childCodes: act.childCodes,
+                applied: false,
+              }))
+            : undefined
+
         const assistantMsg: ProjectChatMessage = {
           id: `msg-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
           sender: 'assistant',
           text: res.data.reply,
           timestamp: new Date().toISOString(),
           isInstruction: res.data.isInstruction,
+          actions: mappedActions,
         }
 
         const finalHistory = [...updatedHistoryWithUser, assistantMsg]
@@ -1566,6 +1650,112 @@ export default function InstitutionalModule() {
     } finally {
       setIsSendingChatMessage(false)
     }
+  }
+
+  // Ejecuta una acción de corrección propuesta por el Copiloto IA (ej. convertir cajas a unidades en una factura real)
+  const applySingleChatAction = async (action: ProjectChatAction): Promise<boolean> => {
+    if (!currentProject || action.applied) return false
+
+    if (action.type === 'update_invoice_item') {
+      if (!action.transactionId || action.itemIndex === undefined) {
+        toast({ title: "Acción incompleta", description: "Falta el ID de factura o índice de ítem.", variant: "destructive" })
+        return false
+      }
+      const targetTx = transactions.find(t => t.id === action.transactionId)
+      if (!targetTx || !targetTx.items || !targetTx.items[action.itemIndex]) {
+        toast({ title: "Factura no encontrada", description: "No se encontró la factura o ítem especificado.", variant: "destructive" })
+        return false
+      }
+
+      const updatedItems = targetTx.items.map((it, idx) => {
+        if (idx !== action.itemIndex) return it
+        const finalLineTotal = action.newLineTotal !== undefined && action.newLineTotal !== null
+          ? Number(action.newLineTotal)
+          : Number(it.lineTotal)
+        const finalQty = action.newQuantity !== undefined && action.newQuantity !== null && action.newQuantity > 0
+          ? Number(action.newQuantity)
+          : Number(it.quantity)
+        const finalUnitPrice = action.newUnitPrice !== undefined && action.newUnitPrice !== null && action.newUnitPrice > 0
+          ? Number(action.newUnitPrice)
+          : (finalQty > 0 ? Number((finalLineTotal / finalQty).toFixed(4)) : Number(it.unitPrice))
+
+        return {
+          ...it,
+          description: action.newDescription ? action.newDescription : it.description,
+          quantity: finalQty,
+          unitPrice: finalUnitPrice,
+          lineTotal: finalLineTotal,
+          matchedProductCode: action.newMatchedProductCode ? action.newMatchedProductCode : it.matchedProductCode,
+        }
+      })
+
+      updateTransaction(db, targetTx.id, { items: updatedItems })
+      return true
+    }
+
+    if (action.type === 'link_kit_components' && action.parentCode && action.childCodes && action.childCodes.length > 0) {
+      await handleLinkItemsToParent(action.childCodes, action.parentCode, true)
+      return true
+    }
+
+    return false
+  }
+
+  const handleExecuteChatAction = async (messageId: string, actionId: string) => {
+    if (!currentProject || !currentProject.aiChatHistory) return
+    const targetMsg = currentProject.aiChatHistory.find(m => m.id === messageId)
+    const targetAction = targetMsg?.actions?.find(a => a.id === actionId)
+    if (!targetAction || targetAction.applied) return
+
+    const ok = await applySingleChatAction(targetAction)
+    if (!ok) return
+
+    const updatedHistory = currentProject.aiChatHistory.map(m => {
+      if (m.id !== messageId || !m.actions) return m
+      return {
+        ...m,
+        actions: m.actions.map(a =>
+          a.id === actionId ? { ...a, applied: true, appliedAt: new Date().toISOString() } : a
+        ),
+      }
+    })
+
+    await updateProject(db, currentProject.id, { aiChatHistory: updatedHistory })
+    toast({
+      title: "✅ Corrección aplicada con éxito",
+      description: targetAction.summary,
+    })
+  }
+
+  const handleExecuteAllChatActions = async (messageId: string) => {
+    if (!currentProject || !currentProject.aiChatHistory) return
+    const targetMsg = currentProject.aiChatHistory.find(m => m.id === messageId)
+    const pendingActions = (targetMsg?.actions || []).filter(a => !a.applied)
+    if (pendingActions.length === 0) return
+
+    const appliedIds = new Set<string>()
+    for (const act of pendingActions) {
+      const ok = await applySingleChatAction(act)
+      if (ok) appliedIds.add(act.id)
+    }
+
+    if (appliedIds.size === 0) return
+
+    const updatedHistory = currentProject.aiChatHistory.map(m => {
+      if (m.id !== messageId || !m.actions) return m
+      return {
+        ...m,
+        actions: m.actions.map(a =>
+          appliedIds.has(a.id) ? { ...a, applied: true, appliedAt: new Date().toISOString() } : a
+        ),
+      }
+    })
+
+    await updateProject(db, currentProject.id, { aiChatHistory: updatedHistory })
+    toast({
+      title: `✅ ${appliedIds.size} corrección(es) aplicadas`,
+      description: "Las facturas y el tablero de cumplimiento se actualizaron al instante.",
+    })
   }
 
   const handleSaveCustomInstructions = async () => {
@@ -6168,15 +6358,23 @@ export default function InstitutionalModule() {
                     ¡Hola! Soy el Copiloto IA de este proyecto
                   </h4>
                   <p className="text-xs text-muted-foreground leading-relaxed">
-                    Puedes darme <strong>indicaciones sobre cómo unificar productos</strong> de las facturas (ej. qué productos de bodega o ferretería pertenecen a cada ítem de la orden) o hacerme cualquier pregunta sobre compras, costos y avance.
+                    Avísame de cualquier circunstancia especial en tus facturas (ej. <strong>si un proveedor facturó por caja sin detallar cuántas unidades trae</strong>, o cómo unificar insumos de bodega) y yo prepararé la <strong>corrección exacta</strong> para aplicarla con un clic sin descuadrar los montos.
                   </p>
                 </div>
                 
                 <div className="w-full max-w-md pt-3 space-y-2">
                   <span className="text-[11px] font-bold text-muted-foreground uppercase tracking-wider block">
-                    Sugerencias rápidas para comenzar:
+                    Ejemplos de lo que puedes pedirme:
                   </span>
                   <div className="flex flex-col gap-1.5 text-left">
+                    <button
+                      type="button"
+                      onClick={() => setChatMessageInput("En la factura del proveedor vino facturado por caja, pero cada caja trae 20 unidades. Corrígelo para que cuente las unidades reales.")}
+                      className="p-2.5 rounded-lg border border-amber-500/30 bg-amber-50/50 dark:bg-amber-950/20 text-xs text-foreground hover:border-amber-500/60 hover:bg-amber-100/50 transition-all flex items-center justify-between group"
+                    >
+                      <span>📦 &ldquo;La factura vino por caja y cada caja trae 20 unidades, corrígelo&rdquo;</span>
+                      <Pencil className="h-3 w-3 text-amber-600 opacity-0 group-hover:opacity-100 transition-opacity shrink-0 ml-2" />
+                    </button>
                     <button
                       type="button"
                       onClick={() => handleSendProjectChatMessage("Los productos marca Wadfow, las llaves y desagües son accesorios que se unifican en el ítem de Lavamanos Mediano.")}
@@ -6190,15 +6388,7 @@ export default function InstitutionalModule() {
                       onClick={() => handleSendProjectChatMessage("¿Qué productos o renglones faltan todavía por comprar según la licitación?")}
                       className="p-2.5 rounded-lg border border-border bg-card text-xs text-foreground hover:border-primary/50 transition-all flex items-center justify-between group"
                     >
-                      <span>📦 &ldquo;¿Qué productos faltan por comprar para cumplir la orden?&rdquo;</span>
-                      <Send className="h-3 w-3 text-primary opacity-0 group-hover:opacity-100 transition-opacity shrink-0 ml-2" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleSendProjectChatMessage("¿Cuál es el margen y monto total de compras acumulado hasta hoy en este proyecto?")}
-                      className="p-2.5 rounded-lg border border-border bg-card text-xs text-foreground hover:border-primary/50 transition-all flex items-center justify-between group"
-                    >
-                      <span>💰 &ldquo;¿Cuál es el margen y costo de compras acumulado?&rdquo;</span>
+                      <span>📋 &ldquo;¿Qué productos faltan por comprar para cumplir la orden?&rdquo;</span>
                       <Send className="h-3 w-3 text-primary opacity-0 group-hover:opacity-100 transition-opacity shrink-0 ml-2" />
                     </button>
                   </div>
@@ -6207,11 +6397,12 @@ export default function InstitutionalModule() {
             ) : (
               currentProject.aiChatHistory.map((msg) => {
                 const isUser = msg.sender === 'user'
+                const pendingActionsCount = (msg.actions || []).filter(a => !a.applied).length
                 return (
                   <div
                     key={msg.id}
                     className={cn(
-                      "flex flex-col max-w-[85%]",
+                      "flex flex-col max-w-[90%]",
                       isUser ? "ml-auto items-end" : "mr-auto items-start"
                     )}
                   >
@@ -6232,6 +6423,95 @@ export default function InstitutionalModule() {
                       <div className="whitespace-pre-line">
                         {msg.text}
                       </div>
+
+                      {/* Tarjetas de Acciones de Corrección Ejecutables */}
+                      {msg.actions && msg.actions.length > 0 && (
+                        <div className="mt-3 pt-3 border-t border-border/60 space-y-2.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[10px] font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400 flex items-center gap-1">
+                              <Sparkles className="h-3 w-3" />
+                              Acción de Corrección ({msg.actions.length})
+                            </span>
+                            {pendingActionsCount > 1 && (
+                              <Button
+                                size="sm"
+                                onClick={() => handleExecuteAllChatActions(msg.id)}
+                                className="h-6 text-[10px] font-bold bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 gap-1"
+                              >
+                                <CheckCircle2 className="h-3 w-3" /> Aplicar Todas ({pendingActionsCount})
+                              </Button>
+                            )}
+                          </div>
+
+                          {msg.actions.map((act) => (
+                            <div
+                              key={act.id}
+                              className={cn(
+                                "p-2.5 rounded-xl border text-[11px] space-y-2 transition-all",
+                                act.applied
+                                  ? "bg-emerald-50/50 dark:bg-emerald-950/20 border-emerald-500/30"
+                                  : "bg-amber-50/40 dark:bg-amber-950/20 border-amber-500/40"
+                              )}
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="space-y-0.5">
+                                  {act.invoiceNumber && (
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <Badge variant="outline" className="font-mono text-[9px] py-0 px-1.5 bg-background">
+                                        Fact: {act.invoiceNumber}
+                                      </Badge>
+                                      {act.entityName && (
+                                        <span className="text-[10px] text-muted-foreground font-medium truncate max-w-[200px]">
+                                          {act.entityName}
+                                        </span>
+                                      )}
+                                    </div>
+                                  )}
+                                  <p className="font-semibold text-foreground leading-snug">
+                                    {act.summary}
+                                  </p>
+                                </div>
+                              </div>
+
+                              {act.type === 'update_invoice_item' && (
+                                <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 bg-background/80 p-2 rounded-lg border border-border/50 font-mono text-[10px]">
+                                  <div>
+                                    <span className="text-muted-foreground block text-[9px]">Cantidad:</span>
+                                    <span className="line-through text-rose-500 mr-1">{act.originalQuantity ?? '-'}</span>
+                                    <span className="font-bold text-emerald-600 dark:text-emerald-400">→ {act.newQuantity ?? act.originalQuantity}</span>
+                                  </div>
+                                  <div>
+                                    <span className="text-muted-foreground block text-[9px]">P. Unitario:</span>
+                                    <span className="line-through text-rose-500 mr-1">${(act.originalUnitPrice ?? 0).toFixed(2)}</span>
+                                    <span className="font-bold text-emerald-600 dark:text-emerald-400">→ ${(act.newUnitPrice ?? act.originalUnitPrice ?? 0).toFixed(2)}</span>
+                                  </div>
+                                  <div>
+                                    <span className="text-muted-foreground block text-[9px]">Total Línea:</span>
+                                    <span className="font-bold text-foreground">${(act.newLineTotal ?? act.originalLineTotal ?? 0).toFixed(2)}</span>
+                                    <span className="text-[9px] text-emerald-600 ml-1">(exacto)</span>
+                                  </div>
+                                </div>
+                              )}
+
+                              <div className="flex justify-end">
+                                {act.applied ? (
+                                  <Badge className="bg-emerald-600 text-white text-[10px] gap-1 py-0.5">
+                                    <CheckCircle2 className="h-3 w-3" /> Corrección Aplicada
+                                  </Badge>
+                                ) : (
+                                  <Button
+                                    size="sm"
+                                    onClick={() => handleExecuteChatAction(msg.id, act.id)}
+                                    className="h-7 text-[11px] font-bold bg-emerald-600 hover:bg-emerald-700 text-white gap-1.5 px-3 shadow-xs"
+                                  >
+                                    <Check className="h-3.5 w-3.5" /> Aplicar Corrección Ahora
+                                  </Button>
+                                )}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
                     <span className="text-[10px] text-muted-foreground mt-1 px-1">
                       {isUser ? 'Tú' : 'Copiloto IA'} • {new Date(msg.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
@@ -6244,7 +6524,7 @@ export default function InstitutionalModule() {
             {isSendingChatMessage && (
               <div className="flex items-center gap-2 text-xs text-muted-foreground p-3 bg-card border rounded-2xl w-fit mr-auto animate-pulse">
                 <Loader2 className="h-4 w-4 animate-spin text-purple-600" />
-                <span>El Copiloto IA está analizando los datos del proyecto...</span>
+                <span>El Copiloto IA está revisando las facturas del proyecto...</span>
               </div>
             )}
             <div ref={chatMessagesEndRef} />
@@ -6280,7 +6560,7 @@ export default function InstitutionalModule() {
               <Input
                 value={chatMessageInput}
                 onChange={(e) => setChatMessageInput(e.target.value)}
-                placeholder="Escribe una regla o pregunta (ej. 'Los productos Wadfow van con el ítem 1')..."
+                placeholder="Ej: 'En la factura #0045 cada caja trae 20 unidades, corrígelo'..."
                 disabled={isSendingChatMessage}
                 className="text-xs h-10 bg-muted/30 focus-visible:ring-purple-500"
               />

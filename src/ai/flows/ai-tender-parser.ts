@@ -663,6 +663,9 @@ const InvoiceMatcherOutputSchema = z.object({
     matchedProjectCode: z.string().describe('Código exacto del renglón/ítem de la Orden de Compra (expectedProducts[].code) al que pertenece o en el que se unifica este producto.'),
     reason: z.string().describe('Explicación breve en español de por qué este producto de proveedor se unifica en ese ítem de la Orden de Compra.'),
     confidence: z.number().nullable().optional().describe('Porcentaje de confianza (0 a 100).'),
+    correctedQuantity: z.number().nullable().optional().describe('Solo si las indicaciones del usuario establecen una conversión de empaque/cajas a unidades (ej. "cada caja trae 20 unidades"): devuelve la cantidad real convertida en unidades.'),
+    correctedUnitPrice: z.number().nullable().optional().describe('Solo si se aplicó correctedQuantity: devuelve lineTotal / correctedQuantity para conservar intacto el total de la factura.'),
+    correctedDescription: z.string().nullable().optional().describe('Solo si se aplicó correctedQuantity: descripción con nota aclaratoria de la conversión (ej. "CAJA BARRAS [10 cajas x 20 u = 200 u]").'),
   })),
   unificationSummary: z.string().describe('Resumen claro explicando cómo se unificaron los productos de la factura del proveedor dentro de los ítems de la Orden de Compra.'),
 });
@@ -715,6 +718,7 @@ ${input.customInstructions ? `
 INDICACIONES ESPECIALES Y REGLAS DEFINIDAS POR EL USUARIO PARA ESTE PROYECTO (MÁXIMA PRIORIDAD):
 ${input.customInstructions}
 IMPORTANTE: Debes obedecer de forma estricta las indicaciones anteriores para clasificar o unificar los productos en los renglones señalados por el usuario.
+Además, si las indicaciones especifican cuántas unidades trae una caja, paquete, docena o bulto (ej. "cada caja trae 20 unidades") y la factura viene facturada por caja sin desglosar unidades, calcula "correctedQuantity" = quantity * unidadesPorCaja, "correctedUnitPrice" = lineTotal / correctedQuantity (para no alterar el total de la línea), y aclara la conversión en "correctedDescription" y "reason".
 ` : ''}
 
 REGLAS DE INTERPRETACIÓN Y UNIFICACIÓN:
@@ -751,6 +755,9 @@ REGLAS DE INTERPRETACIÓN Y UNIFICACIÓN:
         matchedProjectCode: codeExists ? exactCode : exactCode,
         reason: m.reason || `Unificado al renglón ${exactCode} de la Orden de Compra`,
         confidence: m.confidence ?? 95,
+        correctedQuantity: m.correctedQuantity ?? null,
+        correctedUnitPrice: m.correctedUnitPrice ?? null,
+        correctedDescription: m.correctedDescription ?? null,
       };
     });
 
