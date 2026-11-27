@@ -1,6 +1,6 @@
 'use server';
 
-import { ai } from '@/ai/genkit';
+import { generateWithFallback } from '@/ai/genkit';
 import { z } from 'genkit';
 import * as mammothModule from 'mammoth';
 import JSZip from 'jszip';
@@ -439,8 +439,7 @@ DATOS GENERALES Y REQUISITOS DE LA ORDEN DE COMPRA:
       ];
     }
 
-    const result = await ai.generate({
-      model: 'googleai/gemini-2.5-flash',
+    const result = await generateWithFallback({
       prompt: promptPayload,
       config: {
         temperature: 0,
@@ -618,8 +617,7 @@ Tu objetivo:
 
 Responde de manera ejecutiva, concisa y profesional.`;
 
-    const result = await ai.generate({
-      model: 'googleai/gemini-2.5-flash',
+    const result = await generateWithFallback({
       prompt: systemPrompt,
       output: { schema: TenderAuditorOutputSchema },
     });
@@ -729,8 +727,7 @@ REGLAS DE INTERPRETACIÓN Y UNIFICACIÓN:
 3. En "matchedProjectCode" DEBES usar estrictamente uno de estos códigos exactos de la OC: ${JSON.stringify(validCodes)}. (Solo usa "__UNMATCHED__" si un ítem no tiene absolutamente ninguna relación con el proyecto).
 4. En "reason", explica brevemente la equivalencia o unificación (ej. "Unificado en ${validCodes[0]}: Pintura látex comercial que forma parte del ítem de la OC").`;
 
-    const result = await ai.generate({
-      model: 'googleai/gemini-2.5-flash',
+    const result = await generateWithFallback({
       prompt: systemPrompt,
       config: { temperature: 0 },
       output: { schema: InvoiceMatcherOutputSchema },

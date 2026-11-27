@@ -5,7 +5,7 @@
  * - aiJsonKeyMapper - Función para el mapeo de llaves de JSON fiscales salvadoreños.
  */
 
-import { ai } from '@/ai/genkit';
+import { generateWithFallback } from '@/ai/genkit';
 import { z } from 'genkit';
 
 const AiJsonKeyMapperInputSchema = z.object({
@@ -45,100 +45,157 @@ export type AiActionResponse = {
   error?: string;
 };
 
-const aiJsonKeyMapperPrompt = ai.definePrompt({
-  name: 'aiJsonKeyMapperPrompt',
-  model: 'googleai/gemini-2.5-flash',
-  input: { schema: AiJsonKeyMapperInputSchema },
-  output: { schema: AiJsonKeyMapperOutputSchema },
-  prompt: `Eres un experto en la normativa de Facturación Electrónica (DTE) de El Salvador, específicamente en la Versión 3 del Ministerio de Hacienda.
-  
-  Analiza el siguiente JSON y extrae los datos financieros exactos siguiendo estas reglas estrictas de Hacienda:
-  - "invoiceNumber": Usa "identificacion.codigoGeneracion". Si no existe, usa "identificacion.numeroControl".
-  - "issueDate": Usa "identificacion.fecEmi".
-  - "documentType": Extrae el valor exacto de "identificacion.tipoDte":
-    * "01": Factura Consumidor Final
-    * "03": Comprobante de Crédito Fiscal (CCF)
-    * "05": NOTA DE CRÉDITO
-    * "06": Nota de Débito
-    * "07": Comprobante de Retención
-    * "14": Factura Sujeto Excluido
-    REGLA INQUEBRANTABLE PARA NOTAS DE CRÉDITO:
-    Si "identificacion.tipoDte" es "05" (o si el documento se titula Nota de Crédito o modifica a otro DTE):
-    1. "documentType" TIENE QUE SER OBLIGATORIAMENTE "05".
-    2. ESTÁ ESTRICTAMENTE PROHIBIDO clasificarlo como "03" (Crédito Fiscal), aunque en "documentoRelacionado" aparezca que el documento modificado es un Crédito Fiscal ("tipoDocumento": "03").
-    3. "isCreditNote" DEBE SER true.
-    4. "relatedDocumentNumber": extrae "codigoGeneracion" o "numeroDocumento" de "documentoRelacionado".
-    5. "relatedDocumentType": extrae "tipoDocumento" de "documentoRelacionado" (por ejemplo "03").
-  - "supplierName": Usa "emisor.nombre".
-  - "customerName": Usa "receptor.nombre".
-  - "items": Mapea el array "cuerpoDocumento".
-    - "code": "cuerpoDocumento[].codigo".
-    - "description": "cuerpoDocumento[].descripcion".
-    - "quantity": "cuerpoDocumento[].cantidad".
-    - "unitPrice": "cuerpoDocumento[].precioUni".
-    - "lineTotal": "cuerpoDocumento[].ventaGravada".
-  - "subtotal": Usa "resumen.subTotal" o "resumen.totalGravada".
-  - "taxAmount": Busca en "resumen.tributos" el objeto donde "codigo" sea "20" y extrae su "valor".
-  - "retentionAmount": Usa "resumen.ivaRete1" (si existe y es mayor a 0).
-  - "perceptionAmount": Usa "resumen.ivaPerci1" (si existe y es mayor a 0).
-  - "totalAmount": Usa "resumen.totalPagar".
-  - "creditNoteReason": Si es nota de crédito o ajuste, busca el motivo o descripción en "motivo", "apendice" o similar.
-  
-  Asegúrate de manejar todos los números como valores flotantes. Ignora la firma electrónica y concéntrate en los datos de negocio.
-  
-  Documento JSON a procesar:
-  {{{invoiceJsonString}}}`,
-});
+/**
+ * Intenta mapear directamente un DTE V3 oficial de Hacienda El Salvador de forma
+ * 100% determinística, instantánea y sin consumir cuota de API de Gemini.
+ */
+function tryParseOfficialHaciendaDte(raw: any): AiJsonKeyMapperOutput | null {
+  if (!raw || typeof raw !== 'object') return null;
+  if (!raw.identificacion || !Array.isArray(raw.cuerpoDocumento) || !raw.resumen) {
+    return null;
+  }
+
+  const id = raw.identificacion;
+  const res = raw.resumen;
+  const docType = id.tipoDte ? String(id.tipoDte).trim() : '03';
+  const isCreditNote = docType === '05';
+  const docRel = Array.isArray(raw.documentoRelacionado) ? raw.documentoRelacionado[0] : null;
+
+  const ivaTributo = Array.isArray(res.tributos)
+    ? res.tributos.find((t: any) => String(t?.codigo) === '20')
+    : null;
+
+  const items = raw.cuerpoDocumento.map((it: any) => {
+    const qty = Number(it?.cantidad) || 0;
+    const unitPrice = Number(it?.precioUni) || 0;
+    const ventaGravada = Number(it?.ventaGravada);
+    const ventaExenta = Number(it?.ventaExenta) || 0;
+    const ventaNoSuj = Number(it?.ventaNoSuj) || 0;
+    const lineTotal = !Number.isNaN(ventaGravada) && ventaGravada > 0
+      ? ventaGravada
+      : (ventaExenta > 0 ? ventaExenta : (ventaNoSuj > 0 ? ventaNoSuj : Number((qty * unitPrice).toFixed(2))));
+
+    return {
+      code: it?.codigo != null ? String(it.codigo) : undefined,
+      description: it?.descripcion != null ? String(it.descripcion) : '',
+      quantity: qty,
+      unitPrice,
+      lineTotal,
+    };
+  });
+
+  const subtotal = Number(res.totalGravada ?? res.subTotal ?? res.subTotalVentas ?? 0) || 0;
+  const taxAmount = Number(ivaTributo?.valor ?? res.totalIva ?? 0) || 0;
+  const retentionAmount = Number(res.ivaRete1 ?? 0) || 0;
+  const perceptionAmount = Number(res.ivaPerci1 ?? 0) || 0;
+  const totalAmount = Number(res.totalPagar ?? res.montoTotalOperacion ?? (subtotal + taxAmount)) || 0;
+
+  let creditNoteReason: string | undefined;
+  if (isCreditNote) {
+    if (Array.isArray(raw.apendice) && raw.apendice.length > 0) {
+      creditNoteReason = raw.apendice
+        .map((a: any) => `${a?.etiqueta || ''}: ${a?.valor || ''}`.trim())
+        .filter(Boolean)
+        .join(' | ');
+    } else if (raw.extension?.observaciones) {
+      creditNoteReason = String(raw.extension.observaciones);
+    }
+  }
+
+  return {
+    invoiceNumber: id.codigoGeneracion ? String(id.codigoGeneracion).trim() : (id.numeroControl ? String(id.numeroControl).trim() : undefined),
+    issueDate: id.fecEmi ? String(id.fecEmi).trim() : undefined,
+    documentType: docType,
+    supplierName: raw.emisor?.nombre ? String(raw.emisor.nombre).trim() : undefined,
+    customerName: raw.receptor?.nombre ? String(raw.receptor.nombre).trim() : undefined,
+    items,
+    subtotal,
+    taxAmount,
+    retentionAmount,
+    perceptionAmount,
+    totalAmount,
+    relatedDocumentNumber: docRel?.codigoGeneracion || docRel?.numeroDocumento ? String(docRel.codigoGeneracion || docRel.numeroDocumento).trim() : undefined,
+    relatedDocumentType: docRel?.tipoDocumento ? String(docRel.tipoDocumento).trim() : undefined,
+    isCreditNote,
+    creditNoteReason,
+  };
+}
 
 /**
- * Función que envuelve la llamada a la IA con manejo de errores seguro para el cliente.
+ * Función que envuelve el mapeo de JSON DTE (determinístico para Hacienda V3 y con IA + fallback de modelos para formatos no estándar).
  */
 export async function aiJsonKeyMapper(input: AiJsonKeyMapperInput): Promise<AiActionResponse> {
   try {
-    // Verificación explícita de la API Key en el servidor
-    const apiKey = process.env.GOOGLE_GENAI_API_KEY || process.env.GEMINI_API_KEY;
-    if (!apiKey) {
-      return { 
-        success: false, 
-        error: 'Falta la API Key de Google (GOOGLE_GENAI_API_KEY). Por favor configure las variables de entorno.' 
-      };
-    }
-
     if (!input.invoiceJsonString || input.invoiceJsonString.trim() === '') {
       return { success: false, error: 'El contenido del archivo JSON está vacío.' };
     }
 
-    // Pre-análisis determinístico del JSON oficial de Hacienda El Salvador
+    // 1. Pre-análisis determinístico del JSON oficial de Hacienda El Salvador (0 consumo de cuota IA)
     let parsedDirectly: any = null;
     try {
       parsedDirectly = JSON.parse(input.invoiceJsonString);
     } catch {}
+
+    const directMapped = tryParseOfficialHaciendaDte(parsedDirectly);
+    if (directMapped && directMapped.items && directMapped.items.length > 0) {
+      return { success: true, data: directMapped };
+    }
+
+    // 2. Respaldo con IA (Gemini con cascada automática de modelos) para JSONs no estándar
+    const apiKey = process.env.GOOGLE_GENAI_API_KEY || process.env.GEMINI_API_KEY;
+    if (!apiKey) {
+      return {
+        success: false,
+        error: 'Falta la API Key de Google (GOOGLE_GENAI_API_KEY). Por favor configure las variables de entorno.'
+      };
+    }
 
     const directTipoDte = parsedDirectly?.identificacion?.tipoDte ? String(parsedDirectly.identificacion.tipoDte).trim() : null;
     const directDocRel = parsedDirectly?.documentoRelacionado?.[0];
     const directRelatedDocNum = directDocRel?.codigoGeneracion || directDocRel?.numeroDocumento;
     const directRelatedDocType = directDocRel?.tipoDocumento;
 
-    let output = null;
-    let attempts = 0;
-    const maxAttempts = 3;
+    const prompt = `Eres un experto en la normativa de Facturación Electrónica (DTE) de El Salvador, específicamente en la Versión 3 del Ministerio de Hacienda.
 
-    while (attempts < maxAttempts) {
-      try {
-        const result = await aiJsonKeyMapperPrompt(input);
-        output = result.output;
-        break; // Exito
-      } catch (promptError: any) {
-        attempts++;
-        console.warn(`Intento ${attempts} fallido:`, promptError.message);
-        if (attempts >= maxAttempts) {
-          throw promptError;
-        }
-        // Esperar antes del siguiente intento (e.g. 1000ms, 2000ms)
-        await new Promise(resolve => setTimeout(resolve, attempts * 1000));
-      }
-    }
-    
+Analiza el siguiente JSON y extrae los datos financieros exactos siguiendo estas reglas estrictas de Hacienda:
+- "invoiceNumber": Usa "identificacion.codigoGeneracion". Si no existe, usa "identificacion.numeroControl".
+- "issueDate": Usa "identificacion.fecEmi".
+- "documentType": Extrae el valor exacto de "identificacion.tipoDte":
+  * "01": Factura Consumidor Final
+  * "03": Comprobante de Crédito Fiscal (CCF)
+  * "05": NOTA DE CRÉDITO
+  * "06": Nota de Débito
+  * "07": Comprobante de Retención
+  * "14": Factura Sujeto Excluido
+  REGLA INQUEBRANTABLE PARA NOTAS DE CRÉDITO:
+  Si "identificacion.tipoDte" es "05" (o si el documento se titula Nota de Crédito o modifica a otro DTE):
+  1. "documentType" TIENE QUE SER OBLIGATORIAMENTE "05".
+  2. ESTÁ ESTRICTAMENTE PROHIBIDO clasificarlo como "03" (Crédito Fiscal), aunque en "documentoRelacionado" aparezca que el documento modificado es un Crédito Fiscal ("tipoDocumento": "03").
+  3. "isCreditNote" DEBE SER true.
+  4. "relatedDocumentNumber": extrae "codigoGeneracion" o "numeroDocumento" de "documentoRelacionado".
+  5. "relatedDocumentType": extrae "tipoDocumento" de "documentoRelacionado" (por ejemplo "03").
+- "supplierName": Usa "emisor.nombre".
+- "customerName": Usa "receptor.nombre".
+- "items": Mapea el array "cuerpoDocumento" (code, description, quantity, unitPrice, lineTotal).
+- "subtotal": Usa "resumen.subTotal" o "resumen.totalGravada".
+- "taxAmount": Busca en "resumen.tributos" el objeto donde "codigo" sea "20" y extrae su "valor".
+- "retentionAmount": Usa "resumen.ivaRete1" (si existe y es mayor a 0).
+- "perceptionAmount": Usa "resumen.ivaPerci1" (si existe y es mayor a 0).
+- "totalAmount": Usa "resumen.totalPagar".
+- "creditNoteReason": Si es nota de crédito o ajuste, busca el motivo o descripción en "motivo", "apendice" o similar.
+
+Asegúrate de manejar todos los números como valores flotantes. Ignora la firma electrónica y concéntrate en los datos de negocio.
+
+Documento JSON a procesar:
+${input.invoiceJsonString}`;
+
+    const result = await generateWithFallback({
+      prompt,
+      config: { temperature: 0 },
+      output: { schema: AiJsonKeyMapperOutputSchema },
+    });
+
+    const output = result.output;
     if (!output) {
       return { success: false, error: 'La IA no pudo procesar este archivo. Asegúrese de que sea un DTE V3 válido.' };
     }
@@ -158,9 +215,9 @@ export async function aiJsonKeyMapper(input: AiJsonKeyMapperInput): Promise<AiAc
     return { success: true, data: output };
   } catch (error: any) {
     console.error('Error crítico en aiJsonKeyMapper:', error);
-    return { 
-      success: false, 
-      error: error.message || 'Error inesperado al conectar con el servicio de IA. Verifique su conexión.' 
+    return {
+      success: false,
+      error: error.message || 'Error inesperado al conectar con el servicio de IA. Verifique su conexión.'
     };
   }
 }

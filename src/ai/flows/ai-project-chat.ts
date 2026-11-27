@@ -1,6 +1,6 @@
 'use server';
 
-import { ai } from '@/ai/genkit';
+import { generateWithFallback } from '@/ai/genkit';
 import { z } from 'genkit';
 
 const ProjectProductContextSchema = z.object({
@@ -160,8 +160,7 @@ TUS TRES CAPACIDADES PRINCIPALES:
 3. RESPONDER CONSULTAS OPERATIVAS Y FINANCIERAS:
    - Responde con precisión usando los datos reales de \`expectedProducts\` y \`transactions\` (montos, cantidades compradas, saldos pendientes, proveedores).`;
 
-    const result = await ai.generate({
-      model: 'googleai/gemini-2.5-flash',
+    const result = await generateWithFallback({
       prompt: systemPrompt,
       config: { temperature: 0.1 },
       output: { schema: ProjectChatOutputSchema },
