@@ -22,7 +22,7 @@ import { useLedgerStore, type ProjectProduct, type TransactionItem, type Project
 import { aiJsonKeyMapper, type AiJsonKeyMapperOutput, type AiActionResponse } from "@/ai/flows/ai-json-key-mapper"
 import { aiTenderParser, aiTenderAuditor, aiInvoiceProjectMatcher, type AiTenderParserOutput, type TenderAuditorOutput } from "@/ai/flows/ai-tender-parser"
 import { aiProjectChat } from "@/ai/flows/ai-project-chat"
-import { calculateProductMatches } from "@/lib/tender-utils"
+import { calculateProductMatches, matchSingleItemFast } from "@/lib/tender-utils"
 import { Loader2, Plus, Briefcase, Calculator, ReceiptText, Trash2, Upload, XCircle, Package, Pencil, CheckCircle, FileText, CheckCircle2, FileDown, Eye, Download, Maximize2, Sliders, Edit2, GitMerge, Layers, TrendingUp, Info, PlayCircle, Archive, Search, Sparkles, Link2, Bot, FileSearch, Check, AlertCircle, HelpCircle, ChevronDown, ChevronUp, ChevronRight, Boxes, MessageSquare, Send, X, CornerDownLeft, RefreshCw, BookmarkCheck, MessageCircle } from "lucide-react"
 import { useToast } from "@/hooks/use-toast"
 import { Badge } from "@/components/ui/badge"
@@ -268,10 +268,13 @@ export default function InstitutionalModule() {
     setMounted(true)
   }, [])
 
-  const customers = entities.filter(e => e.type === 'customer')
-  const suppliers = entities.filter(e => e.type === 'supplier')
-  const currentProject = projects.find(p => p.id === selectedProjectId)
-  const projectTransactions = transactions.filter(t => t.projectId === selectedProjectId && !t.isVoided)
+  const customers = React.useMemo(() => entities.filter(e => e.type === 'customer'), [entities])
+  const suppliers = React.useMemo(() => entities.filter(e => e.type === 'supplier'), [entities])
+  const currentProject = React.useMemo(() => projects.find(p => p.id === selectedProjectId), [projects, selectedProjectId])
+  const projectTransactions = React.useMemo(
+    () => transactions.filter(t => t.projectId === selectedProjectId && !t.isVoided),
+    [transactions, selectedProjectId]
+  )
   
   const projectCosts = projectTransactions.filter(t => t.type === 'purchase').reduce((acc, curr) => acc + curr.totalAmount, 0)
 
@@ -390,96 +393,224 @@ export default function InstitutionalModule() {
     return cleanString(str).toLowerCase();
   };
 
-  const getMatchingExpectedProduct = (i: any, expectedProducts: any[]) => {
-    if (!expectedProducts || expectedProducts.length === 0) return null;
+  const getMatchingExpectedProduct = React.useCallback((i: any, expectedProducts: any[]) => {
+    return matchSingleItemFast(i, expectedProducts);
+  }, []);
 
-    // 1. Vinculación explícita (Mapeo seleccionado manualmente o asignado por IA)
-    if (i?.matchedProductCode) {
-      if (i.matchedProductCode === '__UNMATCHED__') return null;
-      const byMatched = expectedProducts.find(ep => cleanStringLower(ep.code) === cleanStringLower(i.matchedProductCode));
-      if (byMatched) return byMatched;
+  // Índice memoizado en 1 sola pasada O(N) del avance por proyecto y renglón (evita recalcular en cada tarjeta)
+  const progressByProjectMap = React.useMemo(() => {
+    const map = new Map<string, number>();
+    if (!projects.length) return map;
+
+    const txsByProject = new Map<string, Transaction[]>();
+    for (let i = 0; i < transactions.length; i++) {
+      const tx = transactions[i];
+      if (tx.isVoided || !tx.projectId || (tx.type !== 'remission' && tx.type !== 'sale')) continue;
+      let list = txsByProject.get(tx.projectId);
+      if (!list) {
+        list = [];
+        txsByProject.set(tx.projectId, list);
+      }
+      list.push(tx);
     }
 
-    // 2. Si la Orden de Compra tiene UN SOLO ÍTEM (donde se agrupan varios productos de facturas de proveedores),
-    // todo producto del proyecto se unifica en ese único ítem de la OC salvo que haya sido marcado explícitamente como excedente.
-    if (expectedProducts.length === 1) {
-      return expectedProducts[0];
+    for (let pIdx = 0; pIdx < projects.length; pIdx++) {
+      const p = projects[pIdx];
+      const expectedList = p.expectedProducts || [];
+      if (expectedList.length === 0) continue;
+      const pTxs = txsByProject.get(p.id);
+      if (!pTxs || pTxs.length === 0) continue;
+
+      const delivByKey = new Map<string, number>();
+      const saleByKey = new Map<string, number>();
+
+      for (let tIdx = 0; tIdx < pTxs.length; tIdx++) {
+        const tx = pTxs[tIdx];
+        const items = tx.items || [];
+        const targetAcc = tx.type === 'remission' ? delivByKey : saleByKey;
+        for (let iIdx = 0; iIdx < items.length; iIdx++) {
+          const it = items[iIdx];
+          if (!it) continue;
+          const matched = matchSingleItemFast(it, expectedList);
+          if (!matched) continue;
+          const key = `${matched.code}||${matched.description}`;
+          targetAcc.set(key, (targetAcc.get(key) || 0) + (Number(it.quantity) || 0));
+        }
+      }
+
+      for (let eIdx = 0; eIdx < expectedList.length; eIdx++) {
+        const ep = expectedList[eIdx];
+        const key = `${ep.code}||${ep.description}`;
+        const eff = Math.max(delivByKey.get(key) || 0, saleByKey.get(key) || 0);
+        const pct = Math.min((eff / (ep.quantity || 1)) * 100, 100);
+        map.set(`${p.id}::${key}`, pct);
+      }
     }
 
-    const iCode = cleanStringLower(i.code);
-    if (iCode) {
-      const byCode = expectedProducts.find(ep => cleanStringLower(ep.code) === iCode);
-      if (byCode) return byCode;
+    return map;
+  }, [projects, transactions]);
+
+  const getProductProgress = React.useCallback((ep: any, projectId: string) => {
+    return progressByProjectMap.get(`${projectId}::${ep.code}||${ep.description}`) || 0;
+  }, [progressByProjectMap]);
+
+  // Analítica completa del proyecto seleccionado pre-calculada en 1 sola pasada O(N) con useMemo
+  const currentProjectAnalytics = React.useMemo(() => {
+    const allExpectedProducts = currentProject?.expectedProducts || [];
+    const officialProducts = allExpectedProducts.filter(ep => !ep.parentCode);
+    const allChildComponents = allExpectedProducts.filter(ep => !!ep.parentCode);
+
+    let totalSalesAmount = 0;
+    let totalPurchasesAmount = 0;
+    let totalRemittedAmount = 0;
+
+    // Agrupar todos los ítems de facturas en 1 sola pasada O(TotalItems)
+    const remissionByKey = new Map<string, TransactionItem[]>();
+    const saleByKey = new Map<string, TransactionItem[]>();
+    const purchaseByKey = new Map<string, TransactionItem[]>();
+
+    const pushToBucket = (bucket: Map<string, TransactionItem[]>, ep: ProjectProduct, item: TransactionItem) => {
+      const k = ep.code || ep.description;
+      let arr = bucket.get(k);
+      if (!arr) {
+        arr = [];
+        bucket.set(k, arr);
+      }
+      arr.push(item);
+    };
+
+    for (let tIdx = 0; tIdx < projectTransactions.length; tIdx++) {
+      const tx = projectTransactions[tIdx];
+      const txAmt = Number(tx.totalAmount) || 0;
+      if (tx.type === 'sale') totalSalesAmount += txAmt;
+      else if (tx.type === 'purchase') totalPurchasesAmount += txAmt;
+      else if (tx.type === 'remission') totalRemittedAmount += txAmt;
+
+      const items = tx.items || [];
+      const targetBucket =
+        tx.type === 'remission' ? remissionByKey : tx.type === 'sale' ? saleByKey : purchaseByKey;
+
+      for (let iIdx = 0; iIdx < items.length; iIdx++) {
+        const it = items[iIdx];
+        if (!it) continue;
+        const matched = matchSingleItemFast(it, allExpectedProducts);
+        if (matched) {
+          pushToBucket(targetBucket, matched, it);
+        }
+      }
     }
 
-    const iDesc = cleanStringLower(i.description);
-    if (!iDesc) return expectedProducts[0];
+    // Indexar componentes hijos por parentCode en 1 pasada
+    const childrenByParent = new Map<string, ProjectProduct[]>();
+    for (let cIdx = 0; cIdx < allChildComponents.length; cIdx++) {
+      const comp = allChildComponents[cIdx];
+      if (!comp.parentCode) continue;
+      let arr = childrenByParent.get(comp.parentCode);
+      if (!arr) {
+        arr = [];
+        childrenByParent.set(comp.parentCode, arr);
+      }
+      arr.push(comp);
+    }
 
-    const exactDesc = expectedProducts.find(ep => cleanStringLower(ep.description) === iDesc);
-    if (exactDesc) return exactDesc;
+    const productRows = officialProducts.map(ep => {
+      const epKey = ep.code || ep.description;
+      const remissionItems = remissionByKey.get(epKey) || [];
+      const deliveredQty = remissionItems.reduce((acc, curr) => acc + (curr?.quantity || 0), 0);
 
-    const matches = expectedProducts.filter(ep => {
-      const epDesc = cleanStringLower(ep.description);
-      if (!epDesc) return false;
-      if (iDesc.includes(epDesc) || epDesc.includes(iDesc)) return true;
-      
-      const iWords = iDesc.split(' ').filter(Boolean);
-      const epWords = epDesc.split(' ').filter(Boolean);
-      if (iWords.length === 0 || epWords.length === 0) return false;
+      const saleItems = saleByKey.get(epKey) || [];
+      const saleQty = saleItems.reduce((acc, curr) => acc + (curr?.quantity || 0), 0);
+      const saleTotal = saleItems.reduce((acc, curr) => acc + (curr?.lineTotal || (curr?.quantity * curr?.unitPrice) || 0), 0);
+      const saleAvgUnitPrice = saleQty > 0 ? saleTotal / saleQty : ep.unitPrice;
 
-      const allEpInI = epWords.every((w: string) => iWords.includes(w));
-      const allIInEp = iWords.every((w: string) => epWords.includes(w));
-      
-      return allEpInI || allIInEp;
+      const directCostItems = purchaseByKey.get(epKey) || [];
+      const directCostQty = directCostItems.reduce((acc, curr) => acc + (curr?.quantity || 0), 0);
+      const directCostTotal = directCostItems.reduce((acc, curr) => acc + (curr?.lineTotal || (curr?.quantity * curr?.unitPrice) || 0), 0);
+
+      const myComponents = childrenByParent.get(ep.code) || [];
+      const isKit = !!ep.isKit || myComponents.length > 0;
+
+      const componentsDetail = myComponents.map(comp => {
+        const compKey = comp.code || comp.description;
+        const compCostItems = purchaseByKey.get(compKey) || [];
+        const compCostQty = compCostItems.reduce((acc, curr) => acc + (curr?.quantity || 0), 0);
+        const compCostTotal = compCostItems.reduce((acc, curr) => acc + (curr?.lineTotal || (curr?.quantity * curr?.unitPrice) || 0), 0);
+        const compAvgCost = compCostQty > 0 ? compCostTotal / compCostQty : (comp.unitPrice || 0);
+        const qtyPerParent = comp.quantityPerParent || 1;
+        const requiredTotal = comp.quantity || (ep.quantity * qtyPerParent);
+        const kitsStock = Math.floor(compCostQty / qtyPerParent);
+        const missingQty = Math.max(0, requiredTotal - compCostQty);
+        const compUnifiedDescs = Array.from(new Set(compCostItems.map(ci => ci.description).filter(Boolean)));
+
+        return {
+          comp,
+          costQty: compCostQty,
+          costTotal: compCostTotal,
+          avgCost: compAvgCost,
+          qtyPerParent,
+          requiredTotal,
+          kitsStock,
+          missingQty,
+          costItemsCount: compCostItems.length,
+          unifiedDescriptions: compUnifiedDescs,
+        };
+      });
+
+      const componentsCostTotal = componentsDetail.reduce((acc, cd) => acc + cd.costTotal, 0);
+      const totalCost = directCostTotal + componentsCostTotal;
+
+      let assembledKits = directCostQty;
+      if (componentsDetail.length > 0) {
+        const minKits = Math.min(...componentsDetail.map(cd => cd.kitsStock));
+        assembledKits = Math.max(directCostQty, minKits);
+      }
+
+      const costQty = assembledKits;
+      const costTotal = totalCost;
+      const costAvgUnitPrice = costQty > 0 ? costTotal / costQty : 0;
+      const allCostItemsCount = directCostItems.length + componentsDetail.reduce((acc, cd) => acc + cd.costItemsCount, 0);
+      const unifiedDescriptions = Array.from(new Set([
+        ...directCostItems.map(ci => ci.description).filter(Boolean),
+        ...componentsDetail.flatMap(cd => cd.unifiedDescriptions),
+      ]));
+
+      const pendingDeliver = ep.quantity - deliveredQty;
+      const pendingInvoice = deliveredQty - saleQty;
+      const baseSaleValue = saleTotal > 0 ? saleTotal : (ep.quantity * ep.unitPrice);
+      const marginAmount = baseSaleValue - costTotal;
+      const marginPercent = baseSaleValue > 0 ? (marginAmount / baseSaleValue) * 100 : 0;
+
+      return {
+        ep,
+        isKit,
+        childComponents: componentsDetail,
+        deliveredQty,
+        saleQty,
+        saleTotal,
+        saleAvgUnitPrice,
+        costQty,
+        costTotal,
+        directCostTotal,
+        componentsCostTotal,
+        costAvgUnitPrice,
+        costItemsCount: allCostItemsCount,
+        unifiedDescriptions,
+        pendingDeliver,
+        pendingInvoice,
+        marginAmount,
+        marginPercent,
+        assembledKits,
+      };
     });
 
-    if (matches.length > 0) {
-      return matches.reduce((prev, current) => {
-        const diffPrev = Math.abs(cleanStringLower(prev.description).length - iDesc.length);
-        const diffCurr = Math.abs(cleanStringLower(current.description).length - iDesc.length);
-        return diffPrev < diffCurr ? prev : current;
-      });
-    }
-
-    // 3. Fallback semántico por sinónimos de pinturas (látex, esmalte, epóxico, thinner, etc.)
-    const semanticMatch = calculateProductMatches(
-      [{ code: i.code, description: i.description || '', quantity: i.quantity || 1 }],
-      expectedProducts
-    );
-    if (semanticMatch[0]) {
-      const bySemantic = expectedProducts.find(ep => cleanStringLower(ep.code) === cleanStringLower(semanticMatch[0]));
-      if (bySemantic) return bySemantic;
-    }
-
-    return null;
-  }
-
-  const getProductProgress = (ep: any, projectId: string) => {
-    const project = projects.find(p => p.id === projectId)
-    const txs = transactions.filter(t => t.projectId === projectId && !t.isVoided)
-    
-    const delivered = txs
-      .filter(t => t.type === 'remission')
-      .flatMap(t => t.items || [])
-      .filter(i => {
-        const match = getMatchingExpectedProduct(i, project?.expectedProducts || []);
-        return match && match.code === ep.code && match.description === ep.description;
-      })
-      .reduce((acc, curr) => acc + (curr?.quantity || 0), 0)
-
-    const invoiced = txs
-      .filter(t => t.type === 'sale')
-      .flatMap(t => t.items || [])
-      .filter(i => {
-        const match = getMatchingExpectedProduct(i, project?.expectedProducts || []);
-        return match && match.code === ep.code && match.description === ep.description;
-      })
-      .reduce((acc, curr) => acc + (curr?.quantity || 0), 0)
-    
-    const effectiveProgressAmount = Math.max(delivered, invoiced)
-    const expected = ep.quantity || 1
-    return Math.min((effectiveProgressAmount / expected) * 100, 100)
-  }
+    return {
+      totalSalesAmount,
+      totalPurchasesAmount,
+      totalRemittedAmount,
+      allChildComponents,
+      productRows,
+    };
+  }, [currentProject, projectTransactions]);
 
   const handleAddProductToProject = () => {
     const cleanCode = cleanString(tempProduct.code);
@@ -1701,9 +1832,11 @@ export default function InstitutionalModule() {
 
     setIsBatchUnifyingProject(true)
     try {
+      const flatKeyToIdx = new Map<string, number>()
       const flatItems: { txId: string; itemIdx: number; code?: string; description: string; quantity: number; unitPrice: number; lineTotal: number }[] = []
       purchaseTxs.forEach(tx => {
         ;(tx.items || []).forEach((it, itemIdx) => {
+          flatKeyToIdx.set(`${tx.id}:${itemIdx}`, flatItems.length)
           flatItems.push({
             txId: tx.id,
             itemIdx,
@@ -1724,32 +1857,37 @@ export default function InstitutionalModule() {
         const singleCode = currentProject.expectedProducts[0].code
         flatItems.forEach((_, idx) => matchMap.set(idx, { code: singleCode }))
       } else {
-        const resp = await aiInvoiceProjectMatcher({
-          projectName: currentProject.name,
-          purchaseOrder: currentProject.purchaseOrder,
-          customInstructions: effectiveInstructions,
-          expectedProducts: currentProject.expectedProducts,
-          invoiceItems: flatItems.map((fi, idx) => ({
-            index: idx,
-            code: fi.code || '',
-            description: fi.description,
-            quantity: fi.quantity,
-            unitPrice: fi.unitPrice,
-            lineTotal: fi.lineTotal,
-          })),
-        })
-
-        if (resp.success && resp.data) {
-          resp.data.matches.forEach(m => {
-            matchMap.set(m.invoiceItemIndex, {
-              code: m.matchedProjectCode,
-              qty: m.correctedQuantity,
-              unitPrice: m.correctedUnitPrice,
-              desc: m.correctedDescription,
-            })
+        // Procesar en bloques de hasta 60 ítems para evitar timeouts o recortes en proyectos con muchos JSONs
+        const CHUNK_SIZE = 60
+        for (let offset = 0; offset < flatItems.length; offset += CHUNK_SIZE) {
+          const chunk = flatItems.slice(offset, offset + CHUNK_SIZE)
+          const resp = await aiInvoiceProjectMatcher({
+            projectName: currentProject.name,
+            purchaseOrder: currentProject.purchaseOrder,
+            customInstructions: effectiveInstructions,
+            expectedProducts: currentProject.expectedProducts,
+            invoiceItems: chunk.map((fi, localIdx) => ({
+              index: offset + localIdx,
+              code: fi.code || '',
+              description: fi.description,
+              quantity: fi.quantity,
+              unitPrice: fi.unitPrice,
+              lineTotal: fi.lineTotal,
+            })),
           })
-        } else if (!resp.success) {
-          throw new Error(resp.error || 'No se pudo completar la interpretación IA.')
+
+          if (resp.success && resp.data) {
+            resp.data.matches.forEach(m => {
+              matchMap.set(m.invoiceItemIndex, {
+                code: m.matchedProjectCode,
+                qty: m.correctedQuantity,
+                unitPrice: m.correctedUnitPrice,
+                desc: m.correctedDescription,
+              })
+            })
+          } else if (!resp.success) {
+            throw new Error(resp.error || 'No se pudo completar la interpretación IA.')
+          }
         }
       }
 
@@ -1757,7 +1895,7 @@ export default function InstitutionalModule() {
       await Promise.all(
         purchaseTxs.map(tx => {
           const updatedTxItems = (tx.items || []).map((it, itemIdx) => {
-            const flatIdx = flatItems.findIndex(fi => fi.txId === tx.id && fi.itemIdx === itemIdx)
+            const flatIdx = flatKeyToIdx.get(`${tx.id}:${itemIdx}`) ?? -1
             const matchInfo = flatIdx >= 0 ? matchMap.get(flatIdx) : undefined
             const hasQtyFix = matchInfo?.qty && matchInfo.qty > 0
             const finalQty = hasQtyFix ? Number(matchInfo.qty) : it.quantity
@@ -5287,7 +5425,7 @@ export default function InstitutionalModule() {
                    <CardContent className="p-4 text-center">
                      <p className="text-[10px] uppercase text-green-600/70 font-bold">Total Facturado</p>
                      <p className="text-xl font-black text-green-600">
-                       ${transactions.filter(t => t.projectId === currentProject.id && !t.isVoided && t.type === 'sale').reduce((a, b) => a + b.totalAmount, 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                       ${currentProjectAnalytics.totalSalesAmount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                      </p>
                    </CardContent>
                  </Card>
@@ -5295,7 +5433,7 @@ export default function InstitutionalModule() {
                    <CardContent className="p-4 text-center">
                      <p className="text-[10px] uppercase text-rose-600/70 font-bold">Total Compras</p>
                      <p className="text-xl font-black text-rose-600">
-                       ${transactions.filter(t => t.projectId === currentProject.id && !t.isVoided && t.type === 'purchase').reduce((a, b) => a + b.totalAmount, 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                       ${currentProjectAnalytics.totalPurchasesAmount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                      </p>
                    </CardContent>
                  </Card>
@@ -5303,7 +5441,7 @@ export default function InstitutionalModule() {
                     <CardContent className="p-4 text-center">
                       <p className="text-[10px] uppercase text-orange-600/70 font-bold">Saldo Pendiente OC</p>
                       <p className="text-xl font-black text-orange-600">
-                        ${(currentProject.targetSaleAmount - transactions.filter(t => t.projectId === currentProject.id && !t.isVoided && t.type === 'sale').reduce((a, b) => a + b.totalAmount, 0)).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                        ${(currentProject.targetSaleAmount - currentProjectAnalytics.totalSalesAmount).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                       </p>
                     </CardContent>
                   </Card>
@@ -5311,124 +5449,14 @@ export default function InstitutionalModule() {
                     <CardContent className="p-4 text-center">
                       <p className="text-[10px] uppercase text-blue-600/70 font-bold">Total Remitido</p>
                       <p className="text-xl font-black text-blue-600">
-                        ${transactions.filter(t => t.projectId === currentProject.id && !t.isVoided && t.type === 'remission').reduce((a, b) => a + b.totalAmount, 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                        ${currentProjectAnalytics.totalRemittedAmount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                       </p>
                     </CardContent>
                   </Card>
                 </div>
 
                 {(() => {
-                  const projectTxs = transactions.filter(t => t.projectId === currentProject.id && !t.isVoided);
-                  const allExpectedProducts = currentProject.expectedProducts || [];
-                  const officialProducts = allExpectedProducts.filter(ep => !ep.parentCode);
-                  const allChildComponents = allExpectedProducts.filter(ep => !!ep.parentCode);
-                  
-                  const productRows = officialProducts.map(ep => {
-                    const remissionItems = projectTxs.filter(t => t.type === 'remission').flatMap(t => t.items || []).filter(i => {
-                      if (!i) return false;
-                      const match = getMatchingExpectedProduct(i, allExpectedProducts);
-                      return match && (match.code === ep.code || match.description === ep.description);
-                    });
-                    const deliveredQty = remissionItems.reduce((acc, curr) => acc + (curr?.quantity || 0), 0);
-
-                    const saleItems = projectTxs.filter(t => t.type === 'sale').flatMap(t => t.items || []).filter(i => {
-                      if (!i) return false;
-                      const match = getMatchingExpectedProduct(i, allExpectedProducts);
-                      return match && (match.code === ep.code || match.description === ep.description);
-                    });
-                    const saleQty = saleItems.reduce((acc, curr) => acc + (curr?.quantity || 0), 0);
-                    const saleTotal = saleItems.reduce((acc, curr) => acc + (curr?.lineTotal || (curr?.quantity * curr?.unitPrice) || 0), 0);
-                    const saleAvgUnitPrice = saleQty > 0 ? saleTotal / saleQty : ep.unitPrice;
-
-                    // Compras directas al renglón
-                    const directCostItems = projectTxs.filter(t => t.type === 'purchase').flatMap(t => t.items || []).filter(i => {
-                      if (!i) return false;
-                      const match = getMatchingExpectedProduct(i, allExpectedProducts);
-                      return match && (match.code === ep.code || match.description === ep.description);
-                    });
-                    const directCostQty = directCostItems.reduce((acc, curr) => acc + (curr?.quantity || 0), 0);
-                    const directCostTotal = directCostItems.reduce((acc, curr) => acc + (curr?.lineTotal || (curr?.quantity * curr?.unitPrice) || 0), 0);
-
-                    // Insumos o componentes de bodega asociados a este Renglón Oficial
-                    const myComponents = allChildComponents.filter(c => c.parentCode === ep.code);
-                    const isKit = !!ep.isKit || myComponents.length > 0;
-
-                    const componentsDetail = myComponents.map(comp => {
-                      const compCostItems = projectTxs.filter(t => t.type === 'purchase').flatMap(t => t.items || []).filter(i => {
-                        if (!i) return false;
-                        const match = getMatchingExpectedProduct(i, allExpectedProducts);
-                        return match && (match.code === comp.code || match.description === comp.description);
-                      });
-                      const compCostQty = compCostItems.reduce((acc, curr) => acc + (curr?.quantity || 0), 0);
-                      const compCostTotal = compCostItems.reduce((acc, curr) => acc + (curr?.lineTotal || (curr?.quantity * curr?.unitPrice) || 0), 0);
-                      const compAvgCost = compCostQty > 0 ? compCostTotal / compCostQty : (comp.unitPrice || 0);
-                      const qtyPerParent = comp.quantityPerParent || 1;
-                      const requiredTotal = comp.quantity || (ep.quantity * qtyPerParent);
-                      const kitsStock = Math.floor(compCostQty / qtyPerParent);
-                      const missingQty = Math.max(0, requiredTotal - compCostQty);
-                      const compUnifiedDescs = Array.from(new Set(compCostItems.map(ci => ci.description).filter(Boolean)));
-
-                      return {
-                        comp,
-                        costQty: compCostQty,
-                        costTotal: compCostTotal,
-                        avgCost: compAvgCost,
-                        qtyPerParent,
-                        requiredTotal,
-                        kitsStock,
-                        missingQty,
-                        costItemsCount: compCostItems.length,
-                        unifiedDescriptions: compUnifiedDescs
-                      };
-                    });
-
-                    const componentsCostTotal = componentsDetail.reduce((acc, cd) => acc + cd.costTotal, 0);
-                    const totalCost = directCostTotal + componentsCostTotal;
-
-                    // Kits completos disponibles según insumos comprados
-                    let assembledKits = directCostQty;
-                    if (componentsDetail.length > 0) {
-                      const minKits = Math.min(...componentsDetail.map(cd => cd.kitsStock));
-                      assembledKits = Math.max(directCostQty, minKits);
-                    }
-
-                    const costQty = assembledKits;
-                    const costTotal = totalCost;
-                    const costAvgUnitPrice = costQty > 0 ? costTotal / costQty : 0;
-                    const allCostItemsCount = directCostItems.length + componentsDetail.reduce((acc, cd) => acc + cd.costItemsCount, 0);
-                    const unifiedDescriptions = Array.from(new Set([
-                      ...directCostItems.map(ci => ci.description).filter(Boolean),
-                      ...componentsDetail.flatMap(cd => cd.unifiedDescriptions)
-                    ]));
-
-                    const pendingDeliver = ep.quantity - deliveredQty;
-                    const pendingInvoice = deliveredQty - saleQty;
-                    const baseSaleValue = saleTotal > 0 ? saleTotal : (ep.quantity * ep.unitPrice);
-                    const marginAmount = baseSaleValue - costTotal;
-                    const marginPercent = baseSaleValue > 0 ? (marginAmount / baseSaleValue) * 100 : 0;
-
-                    return {
-                      ep,
-                      isKit,
-                      childComponents: componentsDetail,
-                      deliveredQty,
-                      saleQty,
-                      saleTotal,
-                      saleAvgUnitPrice,
-                      costQty,
-                      costTotal,
-                      directCostTotal,
-                      componentsCostTotal,
-                      costAvgUnitPrice,
-                      costItemsCount: allCostItemsCount,
-                      unifiedDescriptions,
-                      pendingDeliver,
-                      pendingInvoice,
-                      marginAmount,
-                      marginPercent,
-                      assembledKits
-                    };
-                  });
+                  const { allChildComponents, productRows } = currentProjectAnalytics;
 
                   return (
                     <div className="space-y-6">
