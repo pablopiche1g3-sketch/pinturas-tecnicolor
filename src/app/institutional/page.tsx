@@ -52,8 +52,36 @@ export default function InstitutionalModule() {
   
   const [mounted, setMounted] = React.useState(false)
   const [activeTab, setActiveTab] = React.useState('projects')
-  const [purchaseMode, setPurchaseMode] = React.useState<'ai' | 'manual' | 'internal'>('ai')
+  const [purchaseMode, setPurchaseMode] = React.useState<'ai' | 'bulk' | 'manual' | 'internal'>('ai')
   const [selectedProjectId, setSelectedProjectId] = React.useState<string>('')
+
+  // Carga Masiva de JSONs DTE (0 consumo IA al importar; unificación IA en lote después)
+  interface BulkJsonEntry {
+    id: string;
+    fileName: string;
+    status: 'ready' | 'credit_note' | 'duplicate' | 'error';
+    errorReason?: string;
+    selected: boolean;
+    invoiceNumber: string;
+    numeroControl: string;
+    issueDate: string;
+    documentType: string;
+    isCreditNote: boolean;
+    relatedDocumentNumber?: string;
+    supplierName: string;
+    matchedSupplierId?: string;
+    items: TransactionItem[];
+    subtotal: number;
+    taxAmount: number;
+    retentionAmount: number;
+    perceptionAmount: number;
+    totalAmount: number;
+  }
+  const [bulkItems, setBulkItems] = React.useState<BulkJsonEntry[]>([])
+  const [isBulkDragging, setIsBulkDragging] = React.useState(false)
+  const [isSavingBulk, setIsSavingBulk] = React.useState(false)
+  const [lastBulkSavedCount, setLastBulkSavedCount] = React.useState(0)
+  const bulkFileInputRef = React.useRef<HTMLInputElement>(null)
   const [isProjectDialogOpen, setIsProjectDialogOpen] = React.useState(false)
   const [editingProject, setEditingProject] = React.useState<Project | null>(null)
   const [viewingInvoice, setViewingInvoice] = React.useState<Transaction | null>(null)
@@ -1877,8 +1905,294 @@ export default function InstitutionalModule() {
     }
   }
 
+  // Parseo local e instantáneo (0 consumo IA) de múltiples archivos JSON DTE V3 de Hacienda El Salvador
+  const parseBulkJsonFiles = async (fileList: FileList | File[]) => {
+    const files = Array.from(fileList).filter(
+      f => f.type === 'application/json' || f.name.toLowerCase().endsWith('.json')
+    )
+    if (files.length === 0) {
+      toast({ title: 'Sin archivos JSON', description: 'Seleccione uno o más archivos .json de DTE.', variant: 'destructive' })
+      return
+    }
+
+    const seenInBatch = new Set<string>()
+    const parsedEntries: BulkJsonEntry[] = []
+
+    for (const file of files) {
+      try {
+        const text = await file.text()
+        const raw = JSON.parse(text)
+
+        const id = raw?.identificacion || {}
+        const res = raw?.resumen || {}
+        const cuerpo = Array.isArray(raw?.cuerpoDocumento) ? raw.cuerpoDocumento : []
+
+        if (!id || cuerpo.length === 0) {
+          parsedEntries.push({
+            id: `bulk-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            fileName: file.name,
+            status: 'error',
+            errorReason: 'No tiene estructura DTE V3 (falta identificacion o cuerpoDocumento).',
+            selected: false,
+            invoiceNumber: '',
+            numeroControl: '',
+            issueDate: new Date().toISOString().split('T')[0],
+            documentType: '03',
+            isCreditNote: false,
+            supplierName: '',
+            items: [],
+            subtotal: 0,
+            taxAmount: 0,
+            retentionAmount: 0,
+            perceptionAmount: 0,
+            totalAmount: 0,
+          })
+          continue
+        }
+
+        const docNum = String(id.codigoGeneracion || id.numeroControl || '').trim()
+        const ctrlNum = String(id.numeroControl || '').trim()
+        const docType = String(id.tipoDte || '03').trim()
+        const isCreditNote = docType === '05'
+        const docRel = Array.isArray(raw?.documentoRelacionado) ? raw.documentoRelacionado[0] : null
+        const relatedDocNum = docRel?.codigoGeneracion || docRel?.numeroDocumento
+          ? String(docRel.codigoGeneracion || docRel.numeroDocumento).trim()
+          : undefined
+
+        const supplierName = String(raw?.emisor?.nombre || 'Proveedor DTE').trim()
+        const normSupplier = supplierName.toLowerCase().replace(/\s+/g, ' ').trim()
+        const matchedSup = suppliers.find(s => {
+          const sn = s.name.toLowerCase().replace(/\s+/g, ' ').trim()
+          return sn === normSupplier || sn.includes(normSupplier) || normSupplier.includes(sn)
+        })
+
+        const items: TransactionItem[] = cuerpo.map((it: any) => {
+          const qty = Number(it?.cantidad) || 1
+          const unitPrice = Number(it?.precioUni) || 0
+          const vg = Number(it?.ventaGravada)
+          const ve = Number(it?.ventaExenta) || 0
+          const vns = Number(it?.ventaNoSuj) || 0
+          const lineTotal = !Number.isNaN(vg) && vg > 0
+            ? vg
+            : (ve > 0 ? ve : (vns > 0 ? vns : Number((qty * unitPrice).toFixed(2))))
+          return {
+            code: it?.codigo != null ? String(it.codigo).trim() : 'S/C',
+            description: it?.descripcion != null ? cleanString(String(it.descripcion)) : 'Producto DTE',
+            quantity: qty,
+            unitPrice,
+            lineTotal,
+          }
+        })
+
+        const ivaTributo = Array.isArray(res.tributos)
+          ? res.tributos.find((t: any) => String(t?.codigo) === '20')
+          : null
+
+        const subtotal = Number(res.totalGravada ?? res.subTotal ?? res.subTotalVentas ?? items.reduce((a, b) => a + b.lineTotal, 0)) || 0
+        const taxAmount = Number(ivaTributo?.valor ?? res.totalIva ?? 0) || 0
+        const retentionAmount = Number(res.ivaRete1 ?? 0) || 0
+        const perceptionAmount = Number(res.ivaPerci1 ?? 0) || 0
+        const totalAmount = Number(res.totalPagar ?? res.montoTotalOperacion ?? (subtotal + taxAmount)) || 0
+
+        // Verificar duplicados contra transacciones existentes o dentro del mismo lote
+        const docKey = (docNum || ctrlNum).toLowerCase()
+        const existsInSystem = transactions.some(t =>
+          !t.isVoided && t.type === 'purchase' && (
+            (docNum && t.invoiceNumber && t.invoiceNumber.trim().toLowerCase() === docNum.toLowerCase()) ||
+            (ctrlNum && t.numeroControl && t.numeroControl.trim().toLowerCase() === ctrlNum.toLowerCase())
+          )
+        )
+        const existsInBatch = docKey ? seenInBatch.has(docKey) : false
+        if (docKey) seenInBatch.add(docKey)
+
+        const isDuplicate = existsInSystem || existsInBatch
+        const status: BulkJsonEntry['status'] = isDuplicate
+          ? 'duplicate'
+          : (isCreditNote ? 'credit_note' : 'ready')
+
+        parsedEntries.push({
+          id: `bulk-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          fileName: file.name,
+          status,
+          errorReason: existsInSystem
+            ? 'Ya existe registrada en el sistema'
+            : (existsInBatch ? 'Archivo repetido en este lote' : undefined),
+          selected: status === 'ready',
+          invoiceNumber: docNum || `DTE-${Date.now()}`,
+          numeroControl: ctrlNum,
+          issueDate: id.fecEmi ? String(id.fecEmi).trim() : new Date().toISOString().split('T')[0],
+          documentType: docType,
+          isCreditNote,
+          relatedDocumentNumber: relatedDocNum,
+          supplierName,
+          matchedSupplierId: matchedSup?.id,
+          items,
+          subtotal,
+          taxAmount,
+          retentionAmount,
+          perceptionAmount,
+          totalAmount,
+        })
+      } catch (err: any) {
+        parsedEntries.push({
+          id: `bulk-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          fileName: file.name,
+          status: 'error',
+          errorReason: 'Archivo JSON corrupto o ilegible.',
+          selected: false,
+          invoiceNumber: '',
+          numeroControl: '',
+          issueDate: new Date().toISOString().split('T')[0],
+          documentType: '03',
+          isCreditNote: false,
+          supplierName: '',
+          items: [],
+          subtotal: 0,
+          taxAmount: 0,
+          retentionAmount: 0,
+          perceptionAmount: 0,
+          totalAmount: 0,
+        })
+      }
+    }
+
+    setBulkItems(prev => [...prev, ...parsedEntries])
+    setLastBulkSavedCount(0)
+    const readyCount = parsedEntries.filter(p => p.status === 'ready').length
+    const dupCount = parsedEntries.filter(p => p.status === 'duplicate').length
+    const ncCount = parsedEntries.filter(p => p.status === 'credit_note').length
+    toast({
+      title: `📦 ${parsedEntries.length} archivo(s) JSON leídos al instante`,
+      description: `${readyCount} listos para cargar${ncCount > 0 ? `, ${ncCount} Nota(s) de Crédito` : ''}${dupCount > 0 ? `, ${dupCount} duplicado(s) omitidos` : ''}. (0 cuota IA usada)`,
+    })
+  }
+
+  const handleBulkFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (e.target.files && e.target.files.length > 0) {
+      parseBulkJsonFiles(e.target.files)
+      e.target.value = ''
+    }
+  }
+
+  const handleBulkDrop = (e: React.DragEvent) => {
+    e.preventDefault()
+    setIsBulkDragging(false)
+    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+      parseBulkJsonFiles(e.dataTransfer.files)
+    }
+  }
+
+  const handleSaveBulkPurchases = async (runAiAfter: boolean = false) => {
+    if (!selectedProjectId || !currentProject) return
+    const toSave = bulkItems.filter(it => it.selected && (it.status === 'ready' || it.status === 'credit_note'))
+    if (toSave.length === 0) {
+      toast({ title: 'Nada seleccionado', description: 'Marca al menos una factura válida para guardar.', variant: 'destructive' })
+      return
+    }
+
+    setIsSavingBulk(true)
+    try {
+      // Mapa para crear proveedores nuevos una sola vez aunque vengan varias facturas del mismo
+      const createdSupplierMap = new Map<string, { id: string; name: string }>()
+      let savedCount = 0
+
+      for (const entry of toSave) {
+        let entityId = entry.matchedSupplierId || ''
+        let entityName = entry.supplierName
+
+        if (!entityId) {
+          const normKey = entry.supplierName.toLowerCase().replace(/\s+/g, ' ').trim()
+          const cached = createdSupplierMap.get(normKey)
+          if (cached) {
+            entityId = cached.id
+            entityName = cached.name
+          } else {
+            const newId = await addEntity(db, {
+              name: entry.supplierName,
+              type: 'supplier',
+            })
+            entityId = newId
+            createdSupplierMap.set(normKey, { id: newId, name: entry.supplierName })
+          }
+        } else {
+          const sup = suppliers.find(s => s.id === entityId)
+          if (sup) entityName = sup.name
+        }
+
+        const sign = entry.isCreditNote ? -1 : 1
+        const txItems: TransactionItem[] = entry.items.map(it => ({
+          ...it,
+          quantity: entry.isCreditNote ? -Math.abs(it.quantity) : it.quantity,
+          lineTotal: entry.isCreditNote ? -Math.abs(it.lineTotal) : it.lineTotal,
+        }))
+
+        const subtotal = Number((entry.subtotal * sign).toFixed(2))
+        const taxAmount = Number((entry.taxAmount * sign).toFixed(2))
+        const retentionAmount = Number((entry.retentionAmount * sign).toFixed(2))
+        const perceptionAmount = Number((entry.perceptionAmount * sign).toFixed(2))
+        const totalAmount = Number((entry.totalAmount * sign).toFixed(2))
+
+        addTransaction(db, {
+          invoiceNumber: entry.invoiceNumber,
+          numeroControl: entry.numeroControl,
+          issueDate: entry.issueDate,
+          entityId,
+          entityName,
+          projectId: selectedProjectId,
+          type: 'purchase',
+          documentType: entry.documentType || '03',
+          items: txItems,
+          subtotal,
+          taxAmount,
+          retentionAmount,
+          perceptionAmount,
+          totalAmount,
+          costBasis: totalAmount,
+          gain: 0,
+          ...(entry.relatedDocumentNumber ? { relatedDocumentNumber: entry.relatedDocumentNumber } : {}),
+        })
+        savedCount++
+      }
+
+      // Dejar solo los que no fueron guardados (si había alguno desmarcado) o limpiar si se guardaron todos
+      setBulkItems(prev => prev.filter(it => !toSave.some(s => s.id === it.id)))
+      setLastBulkSavedCount(savedCount)
+
+      toast({
+        title: `✅ ${savedCount} factura(s) guardadas en el proyecto`,
+        description: runAiAfter
+          ? 'Iniciando interpretación y unificación con IA en 1 sola consulta...'
+          : 'Ya están registradas. Cuando quieras, presiona "Unificar Facturas con OC (IA)" para interpretarlas todas juntas.',
+      })
+
+      if (runAiAfter) {
+        // Esperar brevemente a que Firestore sincronice el snapshot local antes de correr la unificación en lote
+        setTimeout(() => {
+          handleBatchUnifyProjectInvoicesWithAI()
+        }, 900)
+      }
+    } catch (err: any) {
+      console.error('Error guardando lote masivo:', err)
+      toast({
+        title: 'Error en carga masiva',
+        description: err.message || 'Ocurrió un error al guardar las facturas.',
+        variant: 'destructive',
+      })
+    } finally {
+      setIsSavingBulk(false)
+    }
+  }
+
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0]
+    const files = e.target.files
+    if (!files || files.length === 0) return
+    if (files.length > 1) {
+      setPurchaseMode('bulk')
+      parseBulkJsonFiles(files)
+      e.target.value = ''
+      return
+    }
+    const file = files[0]
     if (file) {
       if (file.type !== "application/json" && !file.name.endsWith('.json')) {
         toast({ title: "Formato no válido", description: "Solo se permiten archivos JSON.", variant: "destructive" })
@@ -1897,7 +2211,14 @@ export default function InstitutionalModule() {
   const handleDrop = (e: React.DragEvent) => {
     e.preventDefault()
     setIsDragging(false)
-    const file = e.dataTransfer.files?.[0]
+    const files = e.dataTransfer.files
+    if (!files || files.length === 0) return
+    if (files.length > 1) {
+      setPurchaseMode('bulk')
+      parseBulkJsonFiles(files)
+      return
+    }
+    const file = files[0]
     if (!file) return
     if (file.type !== "application/json" && !file.name.endsWith('.json')) {
       toast({ title: "Formato no válido", description: "Solo se permiten archivos JSON.", variant: "destructive" })
@@ -3406,11 +3727,19 @@ export default function InstitutionalModule() {
           ) : (
             <div className="space-y-6">
               <div className="flex justify-center">
-                <Tabs value={purchaseMode} onValueChange={(v: any) => setPurchaseMode(v)} className="w-full max-w-md">
-                  <TabsList className="grid w-full grid-cols-3">
-                    <TabsTrigger value="ai" className="gap-2"><Upload className="h-3 w-3" /> Carga JSON</TabsTrigger>
-                    <TabsTrigger value="manual" className="gap-2"><Pencil className="h-3 w-3" /> Manual</TabsTrigger>
-                    <TabsTrigger value="internal" className="gap-2"><Package className="h-3 w-3" /> Tienda Matriz</TabsTrigger>
+                <Tabs value={purchaseMode} onValueChange={(v: any) => setPurchaseMode(v)} className="w-full max-w-2xl">
+                  <TabsList className="grid w-full grid-cols-2 sm:grid-cols-4 h-auto">
+                    <TabsTrigger value="ai" className="gap-1.5 text-xs py-2"><Upload className="h-3.5 w-3.5" /> JSON Individual</TabsTrigger>
+                    <TabsTrigger value="bulk" className="gap-1.5 text-xs py-2 font-bold data-[state=active]:bg-blue-600 data-[state=active]:text-white">
+                      <Layers className="h-3.5 w-3.5" /> Carga Masiva
+                      {bulkItems.length > 0 && (
+                        <Badge variant="secondary" className="ml-1 h-4 px-1.5 text-[9px] font-mono">
+                          {bulkItems.length}
+                        </Badge>
+                      )}
+                    </TabsTrigger>
+                    <TabsTrigger value="manual" className="gap-1.5 text-xs py-2"><Pencil className="h-3.5 w-3.5" /> Manual</TabsTrigger>
+                    <TabsTrigger value="internal" className="gap-1.5 text-xs py-2"><Package className="h-3.5 w-3.5" /> Tienda Matriz</TabsTrigger>
                   </TabsList>
                 </Tabs>
               </div>
@@ -3431,7 +3760,7 @@ export default function InstitutionalModule() {
                         onDrop={handleDrop}
                         onClick={() => fileInputRef.current?.click()}
                       >
-                        <input type="file" ref={fileInputRef} className="hidden" accept=".json" onChange={handleFileUpload} />
+                        <input type="file" ref={fileInputRef} className="hidden" accept=".json" multiple onChange={handleFileUpload} />
                         <Upload className="h-10 w-10 text-muted-foreground" />
                         <div className="text-center px-2">
                           <p className="text-sm font-bold text-foreground">Arrastrar DTE V3</p>
@@ -3840,6 +4169,284 @@ export default function InstitutionalModule() {
                           )}
                         </div>
                       ) : <div className="py-20 text-center text-muted-foreground italic text-xs">Cargue el JSON para interpretar y unificar suministros con la OC.</div>}
+                    </CardContent>
+                  </Card>
+                </div>
+              ) : purchaseMode === 'bulk' ? (
+                <div className="space-y-6">
+                  <Card className="border-blue-500/30 shadow-sm">
+                    <CardHeader className="pb-3">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div>
+                          <CardTitle className="text-lg flex items-center gap-2">
+                            <Layers className="h-5 w-5 text-blue-600" />
+                            Carga Masiva de Facturas JSON (DTE V3)
+                          </CardTitle>
+                          <CardDescription className="text-xs mt-0.5">
+                            Sube todos los JSON de compra del proyecto de una sola vez (<strong>lectura local instantánea, 0 consumo de cuota IA</strong>) y luego unifica todo junto en 1 sola consulta.
+                          </CardDescription>
+                        </div>
+                        {bulkItems.length > 0 && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => setBulkItems([])}
+                            className="text-xs text-muted-foreground hover:text-destructive h-8 gap-1"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" /> Limpiar Cola
+                          </Button>
+                        )}
+                      </div>
+                    </CardHeader>
+                    <CardContent className="space-y-5">
+                      {/* Zona de Arrastre Multi-Archivo */}
+                      <div
+                        className={cn(
+                          "border-2 border-dashed rounded-xl p-8 flex flex-col items-center justify-center gap-3 cursor-pointer transition-all",
+                          isBulkDragging
+                            ? "bg-blue-500/10 border-blue-500 scale-[1.01]"
+                            : "border-border hover:border-blue-500/50 hover:bg-muted/20"
+                        )}
+                        onDragOver={e => { e.preventDefault(); setIsBulkDragging(true) }}
+                        onDragLeave={() => setIsBulkDragging(false)}
+                        onDrop={handleBulkDrop}
+                        onClick={() => bulkFileInputRef.current?.click()}
+                      >
+                        <input
+                          type="file"
+                          ref={bulkFileInputRef}
+                          className="hidden"
+                          accept=".json"
+                          multiple
+                          onChange={handleBulkFileInputChange}
+                        />
+                        <div className="p-3 rounded-full bg-blue-500/10 text-blue-600">
+                          <Upload className="h-8 w-8" />
+                        </div>
+                        <div className="text-center space-y-1">
+                          <p className="text-sm font-bold text-foreground">
+                            Arrastra todos tus archivos .json aquí o haz clic para seleccionarlos
+                          </p>
+                          <p className="text-[11px] text-muted-foreground">
+                            Detecta automáticamente proveedores, CCF (03), Facturas (01), Notas de Crédito (05) y omite duplicados.
+                          </p>
+                        </div>
+                      </div>
+
+                      {/* Banner Post-Guardado con acceso directo a la Interpretación IA */}
+                      {lastBulkSavedCount > 0 && bulkItems.length === 0 && (
+                        <div className="p-4 rounded-xl border border-emerald-500/40 bg-emerald-50/50 dark:bg-emerald-950/20 flex flex-col md:flex-row items-start md:items-center justify-between gap-3">
+                          <div className="flex items-start gap-3">
+                            <CheckCircle2 className="h-5 w-5 text-emerald-600 shrink-0 mt-0.5" />
+                            <div>
+                              <h4 className="text-xs font-bold text-foreground">
+                                ¡Listo! Se guardaron {lastBulkSavedCount} factura(s) en {currentProject?.name}
+                              </h4>
+                              <p className="text-[11px] text-muted-foreground mt-0.5">
+                                Ahora puedes darle instrucciones especiales al Copiloto IA (ej. cajas a unidades) o interpretar y unificar todas las facturas contra la OC en 1 sola consulta.
+                              </p>
+                            </div>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2 shrink-0 w-full md:w-auto">
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="h-8 text-xs font-bold border-purple-500/40 text-purple-600 hover:bg-purple-50 dark:hover:bg-purple-950/30 gap-1.5"
+                              onClick={() => {
+                                if (currentProject) {
+                                  setCustomInstructionsDraft(currentProject.aiInstructions || '')
+                                  setIsProjectChatOpen(true)
+                                }
+                              }}
+                            >
+                              <Bot className="h-3.5 w-3.5" /> Dar Indicaciones al Copiloto IA
+                            </Button>
+                            <Button
+                              size="sm"
+                              className="h-8 text-xs font-bold bg-blue-600 hover:bg-blue-700 text-white gap-1.5"
+                              disabled={isBatchUnifyingProject}
+                              onClick={handleBatchUnifyProjectInvoicesWithAI}
+                            >
+                              {isBatchUnifyingProject ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
+                              Interpretar y Unificar Todo (IA)
+                            </Button>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Tabla de Vista Previa del Lote */}
+                      {bulkItems.length > 0 && (() => {
+                        const selectedList = bulkItems.filter(it => it.selected && (it.status === 'ready' || it.status === 'credit_note'))
+                        const totalSelectedAmount = selectedList.reduce((acc, it) => acc + (it.isCreditNote ? -Math.abs(it.totalAmount) : it.totalAmount), 0)
+                        const totalItemsCount = selectedList.reduce((acc, it) => acc + it.items.length, 0)
+                        const readyOrNcCount = bulkItems.filter(it => it.status === 'ready' || it.status === 'credit_note').length
+                        const allValidSelected = readyOrNcCount > 0 && selectedList.length === readyOrNcCount
+
+                        return (
+                          <div className="space-y-4">
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <Badge variant="outline" className="font-mono">
+                                  Total archivos: {bulkItems.length}
+                                </Badge>
+                                <Badge className="bg-emerald-600 text-white font-mono">
+                                  Seleccionados: {selectedList.length} (${totalSelectedAmount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })})
+                                </Badge>
+                                <Badge variant="secondary" className="font-mono">
+                                  {totalItemsCount} líneas de productos
+                                </Badge>
+                              </div>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                className="h-7 text-xs font-semibold"
+                                onClick={() => {
+                                  setBulkItems(prev =>
+                                    prev.map(it =>
+                                      it.status === 'ready' || it.status === 'credit_note'
+                                        ? { ...it, selected: !allValidSelected }
+                                        : it
+                                    )
+                                  )
+                                }}
+                              >
+                                {allValidSelected ? 'Desmarcar todos' : 'Marcar todos los válidos'}
+                              </Button>
+                            </div>
+
+                            <div className="border rounded-xl overflow-x-auto max-h-[420px] overflow-y-auto">
+                              <Table className="text-xs">
+                                <TableHeader className="bg-muted/60 sticky top-0 z-10">
+                                  <TableRow>
+                                    <TableHead className="w-[40px] text-center">Inc.</TableHead>
+                                    <TableHead className="w-[115px]">Estado / Tipo</TableHead>
+                                    <TableHead>Proveedor (Emisor)</TableHead>
+                                    <TableHead>Archivo / DTE</TableHead>
+                                    <TableHead className="text-center">Ítems</TableHead>
+                                    <TableHead className="text-right">Total</TableHead>
+                                    <TableHead className="w-[45px]"></TableHead>
+                                  </TableRow>
+                                </TableHeader>
+                                <TableBody>
+                                  {bulkItems.map((entry) => (
+                                    <TableRow
+                                      key={entry.id}
+                                      className={cn(
+                                        entry.status === 'duplicate' && 'opacity-55 bg-muted/20',
+                                        entry.status === 'error' && 'opacity-65 bg-rose-50/40 dark:bg-rose-950/20',
+                                        entry.status === 'credit_note' && 'bg-amber-50/40 dark:bg-amber-950/20'
+                                      )}
+                                    >
+                                      <TableCell className="text-center">
+                                        <input
+                                          type="checkbox"
+                                          checked={entry.selected}
+                                          disabled={entry.status === 'duplicate' || entry.status === 'error'}
+                                          onChange={(e) => {
+                                            const checked = e.target.checked
+                                            setBulkItems(prev => prev.map(it => it.id === entry.id ? { ...it, selected: checked } : it))
+                                          }}
+                                          className="h-4 w-4 rounded border-border accent-blue-600 cursor-pointer"
+                                        />
+                                      </TableCell>
+                                      <TableCell>
+                                        {entry.status === 'ready' && (
+                                          <Badge className="bg-emerald-600 text-white text-[9px] font-mono">
+                                            {entry.documentType === '03' ? 'CCF (03)' : entry.documentType === '01' ? 'FACT (01)' : `DTE ${entry.documentType}`}
+                                          </Badge>
+                                        )}
+                                        {entry.status === 'credit_note' && (
+                                          <Badge className="bg-amber-600 text-white text-[9px] font-mono" title="Si la marcas, se restará como descuento (-monto)">
+                                            NC (05) -Desc
+                                          </Badge>
+                                        )}
+                                        {entry.status === 'duplicate' && (
+                                          <Badge variant="outline" className="text-amber-600 border-amber-500/40 text-[9px]">
+                                            Duplicado
+                                          </Badge>
+                                        )}
+                                        {entry.status === 'error' && (
+                                          <Badge variant="destructive" className="text-[9px]">
+                                            Error
+                                          </Badge>
+                                        )}
+                                      </TableCell>
+                                      <TableCell>
+                                        <div className="flex flex-col">
+                                          <span className="font-semibold text-foreground truncate max-w-[200px]" title={entry.supplierName}>
+                                            {entry.supplierName || '—'}
+                                          </span>
+                                          {entry.status !== 'error' && !entry.matchedSupplierId && (
+                                            <span className="text-[9px] text-blue-600 dark:text-blue-400 font-medium">
+                                              + Proveedor nuevo (se creará auto)
+                                            </span>
+                                          )}
+                                          {entry.errorReason && (
+                                            <span className="text-[10px] text-rose-600 dark:text-rose-400">
+                                              {entry.errorReason}
+                                            </span>
+                                          )}
+                                        </div>
+                                      </TableCell>
+                                      <TableCell>
+                                        <div className="flex flex-col">
+                                          <span className="font-mono text-[10px] text-foreground truncate max-w-[190px]" title={entry.invoiceNumber}>
+                                            {entry.invoiceNumber || entry.fileName}
+                                          </span>
+                                          <span className="text-[10px] text-muted-foreground truncate max-w-[190px]">
+                                            {entry.issueDate} • {entry.fileName}
+                                          </span>
+                                        </div>
+                                      </TableCell>
+                                      <TableCell className="text-center font-mono font-bold">
+                                        {entry.items.length}
+                                      </TableCell>
+                                      <TableCell className={cn("text-right font-mono font-bold", entry.isCreditNote ? "text-amber-600" : "text-foreground")}>
+                                        {entry.isCreditNote ? '-' : ''}${Math.abs(entry.totalAmount).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                      </TableCell>
+                                      <TableCell>
+                                        <Button
+                                          type="button"
+                                          variant="ghost"
+                                          size="sm"
+                                          className="h-7 w-7 p-0 text-muted-foreground hover:text-destructive"
+                                          onClick={() => setBulkItems(prev => prev.filter(it => it.id !== entry.id))}
+                                        >
+                                          <X className="h-3.5 w-3.5" />
+                                        </Button>
+                                      </TableCell>
+                                    </TableRow>
+                                  ))}
+                                </TableBody>
+                              </Table>
+                            </div>
+
+                            {/* Botones de Guardado Masivo */}
+                            <div className="flex flex-col sm:flex-row items-center justify-end gap-3 pt-2 border-t">
+                              <Button
+                                type="button"
+                                variant="outline"
+                                disabled={isSavingBulk || selectedList.length === 0}
+                                onClick={() => handleSaveBulkPurchases(false)}
+                                className="w-full sm:w-auto h-10 text-xs font-bold gap-2 border-emerald-600/50 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/30"
+                              >
+                                {isSavingBulk ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />}
+                                Solo Guardar Lote ({selectedList.length}) — Interpretar Después
+                              </Button>
+                              <Button
+                                type="button"
+                                disabled={isSavingBulk || isBatchUnifyingProject || selectedList.length === 0}
+                                onClick={() => handleSaveBulkPurchases(true)}
+                                className="w-full sm:w-auto h-10 text-xs font-bold gap-2 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white shadow-sm"
+                              >
+                                {isSavingBulk ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
+                                Guardar ({selectedList.length}) e Interpretar Todo con IA
+                              </Button>
+                            </div>
+                          </div>
+                        )
+                      })()}
                     </CardContent>
                   </Card>
                 </div>
