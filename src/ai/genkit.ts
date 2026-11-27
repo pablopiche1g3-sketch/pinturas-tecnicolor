@@ -7,19 +7,25 @@ export const ai = genkit({
       apiKey: process.env.GOOGLE_GENAI_API_KEY || process.env.GEMINI_API_KEY,
     }),
   ],
-  model: 'googleai/gemini-2.5-flash-lite',
+  model: googleAI.model('gemini-3.5-flash-lite'),
 });
 
 /**
- * Orden de modelos de respaldo con cuotas independientes en Google AI Studio.
- * gemini-2.5-flash-lite tiene un límite gratuito diario muy superior a gemini-2.5-flash (20/día).
+ * Orden de modelos activos y verificados en Google AI Studio con cuotas independientes.
+ * Se priorizan modelos vigentes de la familia 3.5 / 3.1 Flash Lite (rápidos y con alta cuota).
  */
 export const GEMINI_FALLBACK_MODELS = [
-  'googleai/gemini-2.5-flash-lite',
-  'googleai/gemini-2.5-flash',
-  'googleai/gemini-2.0-flash',
-  'googleai/gemini-2.0-flash-lite',
+  'gemini-3.5-flash-lite',
+  'gemini-3.5-flash',
+  'gemini-3.1-flash-lite',
+  'gemini-flash-lite-latest',
+  'gemini-3-flash-preview',
+  'gemini-2.5-flash',
 ] as const;
+
+function normalizeModelId(modelName: string): string {
+  return modelName.replace(/^googleai\//i, '').replace(/^models\//i, '').trim();
+}
 
 function isRetryableModelError(err: any): boolean {
   const msg = String(err?.message || err || '').toLowerCase();
@@ -33,13 +39,15 @@ function isRetryableModelError(err: any): boolean {
     msg.includes('overloaded') ||
     msg.includes('404') ||
     msg.includes('not found') ||
-    msg.includes('not_found')
+    msg.includes('not_found') ||
+    msg.includes('no longer available') ||
+    msg.includes('deprecated')
   );
 }
 
 /**
- * Ejecuta ai.generate con salto automático entre modelos de Gemini cuando alguno
- * alcanza su límite de cuota (429 RESOURCE_EXHAUSTED) o no está disponible.
+ * Ejecuta ai.generate con salto automático entre modelos vigentes de Gemini cuando alguno
+ * alcanza su límite de cuota (429 RESOURCE_EXHAUSTED) o no está disponible (404).
  */
 export async function generateWithFallback<O extends z.ZodTypeAny = z.ZodTypeAny>(options: {
   prompt: any;
@@ -49,11 +57,13 @@ export async function generateWithFallback<O extends z.ZodTypeAny = z.ZodTypeAny
   models?: readonly string[];
 }): Promise<{ output: z.infer<O> | null; text: string }> {
   const { models, model, ...rest } = options;
-  const candidateModels: string[] = models
+  const rawList: string[] = models
     ? [...models]
     : model
-      ? [model, ...GEMINI_FALLBACK_MODELS.filter((m) => m !== model)]
+      ? [model, ...GEMINI_FALLBACK_MODELS.filter((m) => normalizeModelId(m) !== normalizeModelId(model))]
       : [...GEMINI_FALLBACK_MODELS];
+
+  const candidateModels = Array.from(new Set(rawList.map(normalizeModelId)));
 
   let lastError: any = null;
 
@@ -61,7 +71,7 @@ export async function generateWithFallback<O extends z.ZodTypeAny = z.ZodTypeAny
     try {
       const response = await ai.generate({
         ...rest,
-        model: candidate,
+        model: googleAI.model(candidate),
       });
       return {
         output: (response.output ?? null) as z.infer<O> | null,
