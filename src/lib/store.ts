@@ -67,7 +67,7 @@ export interface InventoryItem {
 
 export interface ProjectChatAction {
   id: string;
-  type: 'update_invoice_item' | 'link_kit_components';
+  type: 'update_invoice_item' | 'bulk_update_invoices' | 'update_expected_product' | 'link_kit_components';
   summary: string;
   // Campos para 'update_invoice_item'
   transactionId?: string;
@@ -84,12 +84,21 @@ export interface ProjectChatAction {
   newUnitPrice?: number;
   newLineTotal?: number;
   newMatchedProductCode?: string;
+  // Campos para 'bulk_update_invoices' (reglas aplicadas a múltiples facturas a la vez)
+  keywordFilter?: string;
+  supplierFilter?: string;
+  quantityMultiplier?: number;
+  affectedCount?: number;
+  // Campos para 'update_expected_product'
+  productCode?: string;
+  deleteProduct?: boolean;
   // Campos para 'link_kit_components'
   parentCode?: string;
   childCodes?: string[];
   // Estado de ejecución
   applied?: boolean;
   appliedAt?: string;
+  reverted?: boolean;
 }
 
 export interface ProjectChatMessage {
