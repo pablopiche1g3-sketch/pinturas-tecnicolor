@@ -270,6 +270,48 @@ export default function InstitutionalModule() {
     }
   }
 
+  // Deshace TODA agrupación de insumos/kits en el proyecto actual y restaura todos los renglones y el Monto OC
+  const handleUnlinkAllItems = async () => {
+    if (!currentProject) return
+    const linkedCount = (currentProject.expectedProducts || []).filter(p => !!p.parentCode).length
+    if (linkedCount === 0) return
+
+    if (!confirm(`¿Deseas deshacer la agrupación y separar los ${linkedCount} insumos para que vuelvan a ser Renglones Oficiales independientes?\n\nTambién se recalculará automáticamente el Monto OC con la suma de todos los renglones.`)) {
+      return
+    }
+
+    const restoredProducts = (currentProject.expectedProducts || []).map(p => {
+      const { parentCode, quantityPerParent, isKit, ...rest } = p
+      return rest
+    })
+
+    const restoredTotal = Number(
+      restoredProducts.reduce((acc, curr) => acc + ((Number(curr.quantity) || 0) * (Number(curr.unitPrice) || 0)), 0).toFixed(2)
+    )
+
+    const updatePayload: Partial<Project> = {
+      expectedProducts: restoredProducts,
+    }
+    if (restoredTotal > 0) {
+      updatePayload.targetSaleAmount = restoredTotal
+    }
+
+    try {
+      await updateProject(db, currentProject.id, updatePayload)
+      setExpandedKitCodes({})
+      toast({
+        title: "✅ Agrupación deshecha con éxito",
+        description: `Se restauraron ${linkedCount} renglones como ítems oficiales${restoredTotal > 0 ? ` y el Monto OC volvió a $${restoredTotal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : ''}.`,
+      })
+    } catch (err: any) {
+      toast({
+        title: "Error al deshacer agrupación",
+        description: err.message || "No se pudo restaurar el proyecto.",
+        variant: "destructive",
+      })
+    }
+  }
+
   const cleanString = (str: any) => {
     if (!str) return '';
     return String(str)
@@ -3345,30 +3387,36 @@ export default function InstitutionalModule() {
                   </DialogHeader>
 
                   <div className="flex-1 overflow-y-auto my-3 space-y-4 pr-1">
-                    {/* Tarjeta de Asignación Automática Inteligente */}
-                    {currentProject?.expectedProducts && currentProject.expectedProducts.length > 2 && (
-                      <div className="p-3.5 bg-blue-50/60 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-900/50 rounded-xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-sm">
+                    {/* Botón seguro para Deshacer Agrupación cuando existen insumos vinculados */}
+                    {(currentProject?.expectedProducts || []).some(p => !!p.parentCode) && (
+                      <div className="p-3.5 bg-rose-50/70 dark:bg-rose-950/30 border border-rose-300 dark:border-rose-900/60 rounded-xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-sm">
                         <div className="text-xs space-y-0.5">
-                          <span className="font-bold text-blue-900 dark:text-blue-300 flex items-center gap-1.5">
-                            <Sparkles className="h-3.5 w-3.5 text-blue-600" /> Auto-Agrupar Insumos en Renglón 1
+                          <span className="font-bold text-rose-800 dark:text-rose-300 flex items-center gap-1.5">
+                            <RefreshCw className="h-3.5 w-3.5 text-rose-600" />
+                            {(currentProject?.expectedProducts || []).filter(p => !!p.parentCode).length} producto(s) están agrupados como insumos
                           </span>
                           <p className="text-muted-foreground text-[11px] max-w-xl">
-                            Conservar los 2 primeros ítems como los únicos Renglones Oficiales y asignar automáticamente los {currentProject.expectedProducts.length - 2} productos restantes como insumos de bodega de [{currentProject.expectedProducts[0].code}].
+                            Si agrupaste el proyecto por error, presiona este botón para separar todos los renglones y restaurar automáticamente el Monto OC completo.
                           </p>
                         </div>
                         <Button
                           size="sm"
-                          className="h-8 text-xs font-bold bg-blue-600 hover:bg-blue-700 text-white shrink-0 gap-1.5"
-                          onClick={() => {
-                            const firstParent = currentProject.expectedProducts[0]?.code;
-                            const childCodes = currentProject.expectedProducts.slice(2).map(p => p.code);
-                            handleLinkItemsToParent(childCodes, firstParent, true);
-                          }}
+                          variant="destructive"
+                          className="h-8 text-xs font-bold shrink-0 gap-1.5"
+                          onClick={handleUnlinkAllItems}
                         >
-                          <Sparkles className="h-3.5 w-3.5" /> Vincular Ahora
+                          <RefreshCw className="h-3.5 w-3.5" /> Deshacer Toda Agrupación
                         </Button>
                       </div>
                     )}
+
+                    {/* Nota de uso controlado */}
+                    <div className="p-3 bg-muted/40 border rounded-xl text-[11px] text-muted-foreground flex items-center gap-2">
+                      <Info className="h-4 w-4 text-primary shrink-0" />
+                      <span>
+                        Asigna individualmente fila por fila solo los productos de bodega que sean accesorios/insumos de un renglón oficial. Así evitas unir accidentalmente el resto de tu licitación.
+                      </span>
+                    </div>
 
                     {/* Tabla de asignación producto por producto */}
                     <div className="border rounded-xl overflow-hidden bg-card">
@@ -4919,47 +4967,6 @@ export default function InstitutionalModule() {
 
                   return (
                     <div className="space-y-6">
-                      {/* Banner Sugerencia de Estructuración Rápida si hay insumos sin agrupar */}
-                      {allChildComponents.length === 0 && currentProject.expectedProducts?.length > 2 && (
-                        <div className="bg-gradient-to-r from-blue-500/10 via-indigo-500/10 to-emerald-500/10 border border-blue-500/30 rounded-xl p-4 flex flex-col md:flex-row justify-between items-start md:items-center gap-3 shadow-sm">
-                          <div className="flex items-start gap-3">
-                            <div className="p-2.5 bg-blue-600/15 rounded-lg text-blue-600 dark:text-blue-400 shrink-0 mt-0.5">
-                              <Layers className="h-5 w-5" />
-                            </div>
-                            <div>
-                              <h4 className="text-xs font-bold text-foreground flex items-center gap-2">
-                                Estructuración de Licitación: Renglones Principales vs. Insumos de Bodega
-                                <Badge variant="outline" className="text-[9px] py-0 border-blue-500/40 text-blue-600 bg-blue-500/10">Sugerencia Inteligente</Badge>
-                              </h4>
-                              <p className="text-[11px] text-muted-foreground mt-0.5 max-w-2xl">
-                                Hay {currentProject.expectedProducts.length} renglones en la tabla. Si los 2 primeros son los ítems únicos de la orden ({currentProject.expectedProducts[0]?.description?.slice(0, 30)}... y {currentProject.expectedProducts[1]?.description?.slice(0, 30)}...) y los demás son sus insumos de bodega, puedes unificarlos con un solo clic.
-                              </p>
-                            </div>
-                          </div>
-                          <div className="flex flex-wrap items-center gap-2 shrink-0 w-full md:w-auto">
-                            <Button 
-                              size="sm" 
-                              className="h-8 text-xs font-bold bg-blue-600 hover:bg-blue-700 text-white gap-1.5 w-full sm:w-auto"
-                              onClick={() => {
-                                const firstParent = currentProject.expectedProducts[0]?.code;
-                                const childCodes = currentProject.expectedProducts.slice(2).map(p => p.code);
-                                handleLinkItemsToParent(childCodes, firstParent, true);
-                              }}
-                            >
-                              <Sparkles className="h-3.5 w-3.5" /> Auto-vincular al Renglón 1
-                            </Button>
-                            <Button 
-                              variant="outline" 
-                              size="sm" 
-                              className="h-8 text-xs font-semibold gap-1.5 w-full sm:w-auto"
-                              onClick={() => setIsKitConfigOpen(true)}
-                            >
-                              <Sliders className="h-3.5 w-3.5" /> Configurar Personalizado
-                            </Button>
-                          </div>
-                        </div>
-                      )}
-
                       {/* Tablero de Seguimiento de Suministros de Licitación */}
                       <Card className="border-t-4 border-t-emerald-600 shadow-sm">
                         <CardHeader className="pb-3">
@@ -4974,6 +4981,18 @@ export default function InstitutionalModule() {
                               </CardDescription>
                             </div>
                             <div className="flex flex-wrap items-center gap-2">
+                              {allChildComponents.length > 0 && (
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  className="h-8 text-xs font-bold gap-1.5 border-rose-500/50 text-rose-500 hover:bg-rose-500/10"
+                                  onClick={handleUnlinkAllItems}
+                                  title="Separa todos los insumos agrupados y restaura todos los renglones y el Monto OC"
+                                >
+                                  <RefreshCw className="h-3.5 w-3.5" />
+                                  Deshacer Agrupación ({allChildComponents.length})
+                                </Button>
+                              )}
                               <Button
                                 variant="outline"
                                 size="sm"
