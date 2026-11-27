@@ -137,6 +137,19 @@ export default function InstitutionalModule() {
   const [editingProject, setEditingProject] = React.useState<Project | null>(null)
   const [viewingInvoice, setViewingInvoice] = React.useState<Transaction | null>(null)
   const [editingTransaction, setEditingTransaction] = React.useState<Transaction | null>(null)
+  const [keepLineTotalOnQtyEdit, setKeepLineTotalOnQtyEdit] = React.useState<boolean>(true)
+  const [boxMultiplierInputs, setBoxMultiplierInputs] = React.useState<Record<number, string>>({})
+  const [isProjectInvoicesModalOpen, setIsProjectInvoicesModalOpen] = React.useState(false)
+  const [projectInvoicesSearch, setProjectInvoicesSearch] = React.useState('')
+  const [editingOcLine, setEditingOcLine] = React.useState<{
+    isNew?: boolean;
+    originalCode: string;
+    code: string;
+    description: string;
+    unit: string;
+    quantity: number;
+    unitPrice: number;
+  } | null>(null)
   const [isSuppliesDialogOpen, setIsSuppliesDialogOpen] = React.useState(false)
   const [projectFilterTab, setProjectFilterTab] = React.useState<'active' | 'completed' | 'all'>('active')
   const [projectSearchQuery, setProjectSearchQuery] = React.useState<string>('')
@@ -486,49 +499,151 @@ export default function InstitutionalModule() {
     const finalCustomerId = customer?.id || newProject.customerId || 'institucional'
     const finalCustomerName = customer?.name || 'Cliente Institucional'
     
-    if (editingProject) {
-      updateProject(db, editingProject.id, {
-        name: newProject.name.trim(),
-        purchaseOrder: finalPO,
-        targetSaleAmount: Number(newProject.targetSaleAmount) || 0,
-        customerId: finalCustomerId,
-        customerName: finalCustomerName,
-        expectedProducts: newProjectProducts,
-        warrantyStartDate: newProject.warrantyStartDate || null,
-        warrantyMonths: newProject.warrantyMonths || null,
-        deliveryDeadline: newProject.deliveryDeadline || null,
-        deliveryAddress: newProject.deliveryAddress || null,
-        paymentTerms: newProject.paymentTerms || null,
-        orderRequirements: newProject.orderRequirements || null,
-      })
-      toast({ title: "Proyecto Actualizado", description: "Cambios guardados exitosamente." })
-    } else {
-      const createdId = await addProject(db, {
-        name: newProject.name.trim(),
-        purchaseOrder: finalPO,
-        targetSaleAmount: Number(newProject.targetSaleAmount) || newProjectProducts.reduce((acc, p) => acc + (p.quantity * p.unitPrice), 0),
-        customerId: finalCustomerId,
-        customerName: finalCustomerName,
-        expectedProducts: newProjectProducts,
-        status: 'active',
-        warrantyStartDate: newProject.warrantyStartDate || null,
-        warrantyMonths: newProject.warrantyMonths || null,
-        deliveryDeadline: newProject.deliveryDeadline || null,
-        deliveryAddress: newProject.deliveryAddress || null,
-        paymentTerms: newProject.paymentTerms || null,
-        orderRequirements: newProject.orderRequirements || null,
-      })
-      if (createdId) {
-        setSelectedProjectId(createdId)
-        setProjectFilterTab('active')
+    try {
+      if (editingProject) {
+        await updateProject(db, editingProject.id, {
+          name: newProject.name.trim(),
+          purchaseOrder: finalPO,
+          targetSaleAmount: Number(newProject.targetSaleAmount) || 0,
+          customerId: finalCustomerId,
+          customerName: finalCustomerName,
+          expectedProducts: newProjectProducts,
+          warrantyStartDate: newProject.warrantyStartDate || null,
+          warrantyMonths: newProject.warrantyMonths || null,
+          deliveryDeadline: newProject.deliveryDeadline || null,
+          deliveryAddress: newProject.deliveryAddress || null,
+          paymentTerms: newProject.paymentTerms || null,
+          orderRequirements: newProject.orderRequirements || null,
+        })
+        toast({ title: "✅ Proyecto Actualizado", description: "Todos los cambios se guardaron en la base de datos." })
+      } else {
+        const createdId = await addProject(db, {
+          name: newProject.name.trim(),
+          purchaseOrder: finalPO,
+          targetSaleAmount: Number(newProject.targetSaleAmount) || newProjectProducts.reduce((acc, p) => acc + (p.quantity * p.unitPrice), 0),
+          customerId: finalCustomerId,
+          customerName: finalCustomerName,
+          expectedProducts: newProjectProducts,
+          status: 'active',
+          warrantyStartDate: newProject.warrantyStartDate || null,
+          warrantyMonths: newProject.warrantyMonths || null,
+          deliveryDeadline: newProject.deliveryDeadline || null,
+          deliveryAddress: newProject.deliveryAddress || null,
+          paymentTerms: newProject.paymentTerms || null,
+          orderRequirements: newProject.orderRequirements || null,
+        })
+        if (createdId) {
+          setSelectedProjectId(createdId)
+          setProjectFilterTab('active')
+        }
+        toast({ title: "Proyecto Creado", description: "El proyecto se ha registrado exitosamente." })
       }
-      toast({ title: "Proyecto Creado", description: "El proyecto se ha registrado exitosamente." })
+
+      setNewProject({ name: '', purchaseOrder: '', targetSaleAmount: 0, customerId: '', warrantyStartDate: '', warrantyMonths: 0, deliveryDeadline: '', deliveryAddress: '', paymentTerms: '', orderRequirements: '' })
+      setNewProjectProducts([])
+      setEditingProject(null)
+      setIsProjectDialogOpen(false)
+    } catch (err: any) {
+      console.error("Error guardando proyecto:", err)
+      toast({ title: "Error al guardar proyecto", description: err.message || "No se pudieron guardar los cambios.", variant: "destructive" })
+    }
+  }
+
+  // Guardar o eliminar manualmente un renglón de la OC directo desde la tabla de Cumplimiento
+  const handleSaveOcLineManual = async (recalcOcTotal: boolean = true) => {
+    if (!currentProject || !editingOcLine) return
+    const cleanCode = cleanString(editingOcLine.code) || `R-${(currentProject.expectedProducts?.length || 0) + 1}`
+    const cleanDesc = cleanString(editingOcLine.description)
+    if (!cleanDesc) {
+      toast({ title: "Falta descripción", description: "Ingrese la descripción del renglón.", variant: "destructive" })
+      return
     }
 
-    setNewProject({ name: '', purchaseOrder: '', targetSaleAmount: 0, customerId: '', warrantyStartDate: '', warrantyMonths: 0, deliveryDeadline: '', deliveryAddress: '', paymentTerms: '', orderRequirements: '' })
-    setNewProjectProducts([])
-    setEditingProject(null)
-    setIsProjectDialogOpen(false)
+    const currentList = currentProject.expectedProducts || []
+    let updatedProducts: ProjectProduct[]
+
+    if (editingOcLine.isNew) {
+      updatedProducts = [
+        ...currentList,
+        {
+          code: cleanCode,
+          description: cleanDesc,
+          unit: editingOcLine.unit || 'Unidad',
+          quantity: Number(editingOcLine.quantity) || 1,
+          unitPrice: Number(editingOcLine.unitPrice) || 0,
+        },
+      ]
+    } else {
+      updatedProducts = currentList.map(p => {
+        if (p.code !== editingOcLine.originalCode) return p
+        return {
+          ...p,
+          code: cleanCode,
+          description: cleanDesc,
+          unit: editingOcLine.unit || p.unit || 'Unidad',
+          quantity: Number(editingOcLine.quantity) || 0,
+          unitPrice: Number(editingOcLine.unitPrice) || 0,
+        }
+      })
+    }
+
+    // Si cambió el código del renglón, actualizar también las facturas que apuntaban al código anterior
+    if (!editingOcLine.isNew && editingOcLine.originalCode && cleanCode !== editingOcLine.originalCode) {
+      const affectedTxs = projectTransactions.filter(tx =>
+        (tx.items || []).some(it => it.matchedProductCode === editingOcLine.originalCode)
+      )
+      for (const tx of affectedTxs) {
+        const newItems = (tx.items || []).map(it =>
+          it.matchedProductCode === editingOcLine.originalCode ? { ...it, matchedProductCode: cleanCode } : it
+        )
+        await updateTransaction(db, tx.id, { items: newItems })
+      }
+    }
+
+    const officialSum = Number(
+      updatedProducts
+        .filter(p => !p.parentCode)
+        .reduce((acc, p) => acc + ((Number(p.quantity) || 0) * (Number(p.unitPrice) || 0)), 0)
+        .toFixed(2)
+    )
+
+    try {
+      await updateProject(db, currentProject.id, {
+        expectedProducts: updatedProducts,
+        ...(recalcOcTotal && officialSum > 0 ? { targetSaleAmount: officialSum } : {}),
+      })
+      setEditingOcLine(null)
+      toast({
+        title: editingOcLine.isNew ? "✅ Renglón añadido" : "✅ Renglón actualizado",
+        description: "El cambio quedó guardado en Firestore.",
+      })
+    } catch (err: any) {
+      toast({ title: "Error al guardar renglón", description: err.message, variant: "destructive" })
+    }
+  }
+
+  const handleDeleteOcLineManual = async (codeToDelete: string) => {
+    if (!currentProject) return
+    if (!confirm(`¿Seguro que deseas eliminar el renglón [${codeToDelete}] de la Orden de Compra?`)) return
+
+    const updatedProducts = (currentProject.expectedProducts || []).filter(p => p.code !== codeToDelete)
+    const officialSum = Number(
+      updatedProducts
+        .filter(p => !p.parentCode)
+        .reduce((acc, p) => acc + ((Number(p.quantity) || 0) * (Number(p.unitPrice) || 0)), 0)
+        .toFixed(2)
+    )
+
+    try {
+      await updateProject(db, currentProject.id, {
+        expectedProducts: updatedProducts,
+        ...(officialSum > 0 ? { targetSaleAmount: officialSum } : {}),
+      })
+      setEditingOcLine(null)
+      toast({ title: "🗑️ Renglón eliminado", description: `Se eliminó [${codeToDelete}] y se guardó el proyecto.` })
+    } catch (err: any) {
+      toast({ title: "Error al eliminar", description: err.message, variant: "destructive" })
+    }
   }
 
   const openEditProject = (e: React.MouseEvent, project: Project) => {
@@ -1537,8 +1652,40 @@ export default function InstitutionalModule() {
     })
   }
 
+  const stripAccents = (str: string) =>
+    (str || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim()
+
+  const resolveProjectProductCode = (rawRef: string | undefined, expectedProducts: ProjectProduct[]): string | undefined => {
+    if (!rawRef) return undefined
+    const trimmed = rawRef.trim()
+    if (!trimmed) return undefined
+    if (trimmed === '__UNMATCHED__') return '__UNMATCHED__'
+
+    const norm = stripAccents(trimmed)
+    // 1. Código exacto
+    const exact = expectedProducts.find(p => stripAccents(p.code) === norm)
+    if (exact) return exact.code
+
+    // 2. Referencia numérica de renglón (#1, renglon 1, item 1, "1")
+    const numMatch = norm.match(/^(?:#|renglon\s*|item\s*|r-)?(\d+)$/)
+    if (numMatch) {
+      const oneBasedIdx = parseInt(numMatch[1], 10) - 1
+      if (oneBasedIdx >= 0 && oneBasedIdx < expectedProducts.length) {
+        return expectedProducts[oneBasedIdx].code
+      }
+    }
+
+    // 3. Coincidencia parcial en descripción
+    if (norm.length >= 4) {
+      const byDesc = expectedProducts.find(p => stripAccents(p.description).includes(norm))
+      if (byDesc) return byDesc.code
+    }
+
+    return trimmed
+  }
+
   // Unificar con IA todas las facturas de compra ya registradas en el proyecto actual contra la OC
-  const handleBatchUnifyProjectInvoicesWithAI = async () => {
+  const handleBatchUnifyProjectInvoicesWithAI = async (overrideInstructions?: any) => {
     if (!currentProject || !currentProject.expectedProducts || currentProject.expectedProducts.length === 0) return
 
     const purchaseTxs = transactions.filter(t => t.projectId === currentProject.id && !t.isVoided && t.type === 'purchase')
@@ -1547,9 +1694,13 @@ export default function InstitutionalModule() {
       return
     }
 
+    const effectiveInstructions =
+      typeof overrideInstructions === 'string' && overrideInstructions.trim()
+        ? overrideInstructions.trim()
+        : (currentProject.aiInstructions || undefined)
+
     setIsBatchUnifyingProject(true)
     try {
-      // Construir lista plana de todos los ítems de las facturas de compra del proyecto
       const flatItems: { txId: string; itemIdx: number; code?: string; description: string; quantity: number; unitPrice: number; lineTotal: number }[] = []
       purchaseTxs.forEach(tx => {
         ;(tx.items || []).forEach((it, itemIdx) => {
@@ -1567,17 +1718,16 @@ export default function InstitutionalModule() {
 
       if (flatItems.length === 0) return
 
-      // Si la OC tiene 1 solo ítem y no hay instrucciones especiales de conversión, unificar directamente; si no, consultar a Gemini
       const matchMap = new Map<number, { code: string; qty?: number | null; unitPrice?: number | null; desc?: string | null }>()
 
-      if (currentProject.expectedProducts.length === 1 && !currentProject.aiInstructions) {
+      if (currentProject.expectedProducts.length === 1 && !effectiveInstructions) {
         const singleCode = currentProject.expectedProducts[0].code
         flatItems.forEach((_, idx) => matchMap.set(idx, { code: singleCode }))
       } else {
         const resp = await aiInvoiceProjectMatcher({
           projectName: currentProject.name,
           purchaseOrder: currentProject.purchaseOrder,
-          customInstructions: currentProject.aiInstructions || undefined,
+          customInstructions: effectiveInstructions,
           expectedProducts: currentProject.expectedProducts,
           invoiceItems: flatItems.map((fi, idx) => ({
             index: idx,
@@ -1598,35 +1748,39 @@ export default function InstitutionalModule() {
               desc: m.correctedDescription,
             })
           })
+        } else if (!resp.success) {
+          throw new Error(resp.error || 'No se pudo completar la interpretación IA.')
         }
       }
 
-      // Actualizar cada factura de compra con su matchedProductCode y conversiones de unidades si aplican
-      purchaseTxs.forEach(tx => {
-        const updatedTxItems = (tx.items || []).map((it, itemIdx) => {
-          const flatIdx = flatItems.findIndex(fi => fi.txId === tx.id && fi.itemIdx === itemIdx)
-          const matchInfo = flatIdx >= 0 ? matchMap.get(flatIdx) : undefined
-          const hasQtyFix = matchInfo?.qty && matchInfo.qty > 0
-          const finalQty = hasQtyFix ? Number(matchInfo.qty) : it.quantity
-          const finalUnitPrice = hasQtyFix
-            ? (matchInfo.unitPrice && matchInfo.unitPrice > 0
-                ? Number(matchInfo.unitPrice.toFixed(4))
-                : Number((Number(it.lineTotal) / finalQty).toFixed(4)))
-            : it.unitPrice
-          return {
-            ...it,
-            quantity: finalQty,
-            unitPrice: finalUnitPrice,
-            description: matchInfo?.desc ? matchInfo.desc : it.description,
-            matchedProductCode: matchInfo?.code || it.matchedProductCode || currentProject.expectedProducts[0].code,
-          }
+      // Guardar cada factura actualizada en Firestore esperando las promesas reales
+      await Promise.all(
+        purchaseTxs.map(tx => {
+          const updatedTxItems = (tx.items || []).map((it, itemIdx) => {
+            const flatIdx = flatItems.findIndex(fi => fi.txId === tx.id && fi.itemIdx === itemIdx)
+            const matchInfo = flatIdx >= 0 ? matchMap.get(flatIdx) : undefined
+            const hasQtyFix = matchInfo?.qty && matchInfo.qty > 0
+            const finalQty = hasQtyFix ? Number(matchInfo.qty) : it.quantity
+            const finalUnitPrice = hasQtyFix
+              ? (matchInfo.unitPrice && matchInfo.unitPrice > 0
+                  ? Number(matchInfo.unitPrice.toFixed(4))
+                  : Number((Number(it.lineTotal) / finalQty).toFixed(4)))
+              : it.unitPrice
+            return {
+              ...it,
+              quantity: finalQty,
+              unitPrice: finalUnitPrice,
+              description: matchInfo?.desc ? matchInfo.desc : it.description,
+              matchedProductCode: matchInfo?.code || it.matchedProductCode || currentProject.expectedProducts[0].code,
+            }
+          })
+          return updateTransaction(db, tx.id, { items: updatedTxItems })
         })
-        updateTransaction(db, tx.id, { items: updatedTxItems })
-      })
+      )
 
       toast({
-        title: '✅ Facturas Unificadas con la Orden de Compra (IA)',
-        description: `Se interpretaron y unificaron ${flatItems.length} productos de ${purchaseTxs.length} factura(s) de proveedor aplicando tus reglas del proyecto.`,
+        title: '✅ Facturas Unificadas y Guardadas en Firestore',
+        description: `Se actualizaron ${flatItems.length} productos en ${purchaseTxs.length} factura(s) de proveedor.`,
       })
     } catch (err: any) {
       console.error('Error unificando facturas del proyecto:', err)
@@ -1651,31 +1805,52 @@ export default function InstitutionalModule() {
 
   // Ejecuta una acción de corrección propuesta por el Copiloto IA sobre Firestore
   const applySingleChatAction = async (action: ProjectChatAction): Promise<{ ok: boolean; affectedCount: number }> => {
-    if (!currentProject || action.applied) return { ok: false, affectedCount: 0 }
+    const freshProject = useLedgerStore.getState().projects.find(p => p.id === selectedProjectId) || currentProject
+    const freshTxs = useLedgerStore.getState().transactions.filter(t => t.projectId === selectedProjectId && !t.isVoided)
+    if (!freshProject || action.applied) return { ok: false, affectedCount: 0 }
 
-    // 1. Corregir un ítem específico de una factura (ej. convertir cajas a unidades o reasignar renglón)
+    const expectedProds = freshProject.expectedProducts || []
+
+    // 1. Corregir un ítem específico de una factura
     if (action.type === 'update_invoice_item') {
-      let targetTx = action.transactionId ? transactions.find(t => t.id === action.transactionId) : undefined
+      let targetTx = action.transactionId ? freshTxs.find(t => t.id === action.transactionId) : undefined
       if (!targetTx && action.invoiceNumber) {
-        const needle = action.invoiceNumber.trim().toLowerCase()
-        targetTx = projectTransactions.find(t =>
-          (t.invoiceNumber && t.invoiceNumber.toLowerCase().includes(needle)) ||
-          (t.numeroControl && t.numeroControl.toLowerCase().includes(needle))
+        const needle = stripAccents(action.invoiceNumber)
+        targetTx = freshTxs.find(t =>
+          (t.invoiceNumber && stripAccents(t.invoiceNumber).includes(needle)) ||
+          (t.numeroControl && stripAccents(t.numeroControl).includes(needle))
         )
       }
-      const targetIdx = action.itemIndex ?? 0
-      if (!targetTx || !targetTx.items || !targetTx.items[targetIdx]) {
+      if (!targetTx && action.entityName) {
+        const supNeedle = stripAccents(action.entityName)
+        targetTx = freshTxs.find(t => stripAccents(t.entityName || '').includes(supNeedle))
+      }
+      if (!targetTx || !targetTx.items || targetTx.items.length === 0) {
         return { ok: false, affectedCount: 0 }
       }
 
+      let targetIdx = action.itemIndex ?? 0
+      if (!targetTx.items[targetIdx] && action.originalDescription) {
+        const descNeedle = stripAccents(action.originalDescription).slice(0, 20)
+        const foundIdx = targetTx.items.findIndex(it => stripAccents(it.description || '').includes(descNeedle))
+        if (foundIdx >= 0) targetIdx = foundIdx
+      }
+      if (!targetTx.items[targetIdx]) {
+        return { ok: false, affectedCount: 0 }
+      }
+
+      const resolvedMatchCode = resolveProjectProductCode(action.newMatchedProductCode, expectedProds)
+
       const updatedItems = targetTx.items.map((it, idx) => {
         if (idx !== targetIdx) return it
-        const finalLineTotal = action.newLineTotal !== undefined && action.newLineTotal !== null
+        const finalLineTotal = action.newLineTotal !== undefined && action.newLineTotal !== null && action.newLineTotal > 0
           ? Number(action.newLineTotal)
           : Number(it.lineTotal)
         const finalQty = action.newQuantity !== undefined && action.newQuantity !== null && action.newQuantity > 0
           ? Number(action.newQuantity)
-          : Number(it.quantity)
+          : (action.quantityMultiplier && action.quantityMultiplier > 0
+              ? Number((Number(it.quantity) * Number(action.quantityMultiplier)).toFixed(4))
+              : Number(it.quantity))
         const finalUnitPrice = action.newUnitPrice !== undefined && action.newUnitPrice !== null && action.newUnitPrice > 0
           ? Number(action.newUnitPrice)
           : (finalQty > 0 ? Number((finalLineTotal / finalQty).toFixed(4)) : Number(it.unitPrice))
@@ -1686,33 +1861,38 @@ export default function InstitutionalModule() {
           quantity: finalQty,
           unitPrice: finalUnitPrice,
           lineTotal: finalLineTotal,
-          matchedProductCode: action.newMatchedProductCode ? action.newMatchedProductCode : it.matchedProductCode,
+          matchedProductCode: resolvedMatchCode ? resolvedMatchCode : (it.matchedProductCode || undefined),
         }
       })
 
-      updateTransaction(db, targetTx.id, { items: updatedItems })
+      await updateTransaction(db, targetTx.id, { items: updatedItems })
       return { ok: true, affectedCount: 1 }
     }
 
-    // 2. Corrección/Vinculación en lote sobre TODAS las facturas coincidentes del proyecto
+    // 2. Corrección/Vinculación en lote sobre TODAS las facturas coincidentes (insensible a tildes y soporta comas)
     if (action.type === 'bulk_update_invoices') {
-      const kw = (action.keywordFilter || '').trim().toLowerCase()
-      const supKw = (action.supplierFilter || '').trim().toLowerCase()
+      const keywords = (action.keywordFilter || '')
+        .split(/[,;|]+/)
+        .map(k => stripAccents(k))
+        .filter(Boolean)
+      const supKw = stripAccents(action.supplierFilter || '')
       const mult = action.quantityMultiplier && action.quantityMultiplier > 0 ? Number(action.quantityMultiplier) : null
-      const targetCode = action.newMatchedProductCode?.trim()
+      const resolvedTargetCode = resolveProjectProductCode(action.newMatchedProductCode, expectedProds)
 
-      if (!kw && !supKw) return { ok: false, affectedCount: 0 }
+      if (keywords.length === 0 && !supKw) return { ok: false, affectedCount: 0 }
 
       let totalModifiedItems = 0
-      const purchaseTxs = projectTransactions.filter(t => t.type === 'purchase')
+      const purchaseTxs = freshTxs.filter(t => t.type === 'purchase')
 
       for (const tx of purchaseTxs) {
-        if (supKw && !(tx.entityName || '').toLowerCase().includes(supKw)) continue
+        if (supKw && !stripAccents(tx.entityName || '').includes(supKw)) continue
         let txChanged = false
         const updatedItems = (tx.items || []).map(it => {
-          const descLower = (it.description || '').toLowerCase()
-          const codeLower = (it.code || '').toLowerCase()
-          const matchesKw = !kw || descLower.includes(kw) || codeLower.includes(kw)
+          const descNorm = stripAccents(it.description || '')
+          const codeNorm = stripAccents(it.code || '')
+          const matchesKw =
+            keywords.length === 0 ||
+            keywords.some(kw => descNorm.includes(kw) || codeNorm.includes(kw))
           if (!matchesKw) return it
 
           txChanged = true
@@ -1737,12 +1917,12 @@ export default function InstitutionalModule() {
             unitPrice: newUnitPrice,
             lineTotal,
             description: newDesc,
-            matchedProductCode: targetCode ? targetCode : it.matchedProductCode,
+            matchedProductCode: resolvedTargetCode ? resolvedTargetCode : (it.matchedProductCode || undefined),
           }
         })
 
         if (txChanged) {
-          updateTransaction(db, tx.id, { items: updatedItems })
+          await updateTransaction(db, tx.id, { items: updatedItems })
         }
       }
 
@@ -1751,17 +1931,17 @@ export default function InstitutionalModule() {
 
     // 3. Modificar o eliminar un renglón oficial de la OC (expectedProducts)
     if (action.type === 'update_expected_product' && action.productCode) {
-      const targetCodeLower = action.productCode.trim().toLowerCase()
-      const currentList = currentProject.expectedProducts || []
-      const exists = currentList.some(p => p.code.trim().toLowerCase() === targetCodeLower)
+      const resolvedCode = resolveProjectProductCode(action.productCode, expectedProds) || action.productCode
+      const targetCodeNorm = stripAccents(resolvedCode)
+      const exists = expectedProds.some(p => stripAccents(p.code) === targetCodeNorm)
       if (!exists) return { ok: false, affectedCount: 0 }
 
       let updatedProducts: ProjectProduct[]
       if (action.deleteProduct) {
-        updatedProducts = currentList.filter(p => p.code.trim().toLowerCase() !== targetCodeLower)
+        updatedProducts = expectedProds.filter(p => stripAccents(p.code) !== targetCodeNorm)
       } else {
-        updatedProducts = currentList.map(p => {
-          if (p.code.trim().toLowerCase() !== targetCodeLower) return p
+        updatedProducts = expectedProds.map(p => {
+          if (stripAccents(p.code) !== targetCodeNorm) return p
           return {
             ...p,
             description: action.newDescription ? action.newDescription : p.description,
@@ -1778,17 +1958,22 @@ export default function InstitutionalModule() {
           .toFixed(2)
       )
 
-      await updateProject(db, currentProject.id, {
+      await updateProject(db, freshProject.id, {
         expectedProducts: updatedProducts,
         ...(newTotal > 0 ? { targetSaleAmount: newTotal } : {}),
       })
       return { ok: true, affectedCount: 1 }
     }
 
-    // 4. Vincular insumos de bodega específicos a un renglón padre (sin alterar monto OC sin permiso)
+    // 4. Vincular insumos de bodega específicos a un renglón padre
     if (action.type === 'link_kit_components' && action.parentCode && action.childCodes && action.childCodes.length > 0) {
-      await handleLinkItemsToParent(action.childCodes, action.parentCode, false)
-      return { ok: true, affectedCount: action.childCodes.length }
+      const resolvedParent = resolveProjectProductCode(action.parentCode, expectedProds) || action.parentCode
+      const resolvedChildren = action.childCodes
+        .map(c => resolveProjectProductCode(c, expectedProds) || c)
+        .filter(c => c && c !== resolvedParent)
+      if (resolvedChildren.length === 0) return { ok: false, affectedCount: 0 }
+      await handleLinkItemsToParent(resolvedChildren, resolvedParent, false)
+      return { ok: true, affectedCount: resolvedChildren.length }
     }
 
     return { ok: false, affectedCount: 0 }
@@ -1932,10 +2117,19 @@ export default function InstitutionalModule() {
             description: mappedActions?.find(a => a.applied)?.summary || 'El tablero se actualizó en tiempo real.',
           })
         } else if (res.data.isInstruction) {
-          toast({
-            title: "✨ Regla guardada en el proyecto",
-            description: res.data.detectedRuleSummary || "La IA aplicará esta regla a tus facturas.",
-          })
+          const hasPurchases = projectTransactions.some(t => t.type === 'purchase')
+          if (autoApplyChatActions && hasPurchases && res.data.updatedInstructions) {
+            toast({
+              title: "✨ Regla guardada — Aplicando a facturas existentes...",
+              description: res.data.detectedRuleSummary || "Actualizando las facturas del proyecto con tu nueva indicación.",
+            })
+            handleBatchUnifyProjectInvoicesWithAI(res.data.updatedInstructions)
+          } else {
+            toast({
+              title: "✨ Regla guardada en el proyecto",
+              description: res.data.detectedRuleSummary || "La IA aplicará esta regla a tus facturas.",
+            })
+          }
         }
       } else {
         toast({
@@ -2876,38 +3070,67 @@ export default function InstitutionalModule() {
     toast({ title: "Anulación Registrada" })
   }
 
-  const handleEditTransactionSave = () => {
+  const handleEditTransactionSave = async () => {
     if (!editingTransaction) return
-    
-    // Recalculate totals based on items
-    const items = editingTransaction.items || []
-    let subtotal = items.reduce((acc, item) => acc + (item.quantity * item.unitPrice), 0)
-    let totalAmount = subtotal
-    let taxAmount = 0
-    let retentionAmount = 0
-    let perceptionAmount = 0
 
-    if (editingTransaction.documentType === '03') { // CCF
-      taxAmount = subtotal * 0.13
-      totalAmount = subtotal + taxAmount
+    try {
+      const rawItems = editingTransaction.items || []
+      const cleanedItems: TransactionItem[] = rawItems.map(it => {
+        const qty = Number(it.quantity) || 0
+        const up = Number(it.unitPrice) || 0
+        const lt = it.lineTotal !== undefined && it.lineTotal !== null && !Number.isNaN(Number(it.lineTotal))
+          ? Number(Number(it.lineTotal).toFixed(2))
+          : Number((qty * up).toFixed(2))
+        return {
+          code: it.code || '',
+          description: it.description || '',
+          quantity: qty,
+          unitPrice: up,
+          lineTotal: lt,
+          ...(it.matchedProductCode ? { matchedProductCode: it.matchedProductCode } : {}),
+        }
+      })
+
+      const subtotal = Number(cleanedItems.reduce((acc, item) => acc + item.lineTotal, 0).toFixed(2))
+      const retentionAmount = Number(editingTransaction.retentionAmount) || 0
+      const perceptionAmount = Number(editingTransaction.perceptionAmount) || 0
+      let taxAmount = Number(editingTransaction.taxAmount) || 0
+      let totalAmount = subtotal
+
+      if (editingTransaction.documentType === '03' || editingTransaction.documentType === '05') {
+        taxAmount = Number((subtotal * 0.13).toFixed(2))
+        totalAmount = Number((subtotal + taxAmount - retentionAmount + perceptionAmount).toFixed(2))
+      } else {
+        taxAmount = 0
+        totalAmount = Number((subtotal - retentionAmount + perceptionAmount).toFixed(2))
+      }
+
+      const updatedTx: Partial<Transaction> = {
+        ...editingTransaction,
+        items: cleanedItems,
+        subtotal,
+        taxAmount,
+        totalAmount,
+        retentionAmount,
+        perceptionAmount,
+        ...(editingTransaction.type === 'purchase' ? { costBasis: totalAmount } : {}),
+      }
+
+      await updateTransaction(db, editingTransaction.id, updatedTx)
+      setEditingTransaction(null)
+      setBoxMultiplierInputs({})
+      toast({
+        title: "✅ Factura guardada en la base de datos",
+        description: "Los cambios manuales se guardaron y el tablero ya está actualizado.",
+      })
+    } catch (err: any) {
+      console.error("Error guardando factura editada:", err)
+      toast({
+        title: "Error al guardar factura",
+        description: err.message || "No se pudieron guardar los cambios en Firestore.",
+        variant: "destructive",
+      })
     }
-
-    const updatedTx = {
-      ...editingTransaction,
-      subtotal,
-      taxAmount,
-      totalAmount,
-      retentionAmount,
-      perceptionAmount,
-      // costBasis and gain could be recalculated but they are typically only set at creation or handled specifically
-    }
-
-    updateTransaction(db, editingTransaction.id, updatedTx)
-    setEditingTransaction(null)
-    toast({
-      title: "Transacción actualizada",
-      description: "Los cambios han sido guardados correctamente.",
-    })
   }
 
   const exportKardexExcel = async () => {
@@ -3563,8 +3786,39 @@ export default function InstitutionalModule() {
                   </div>
 
                   <DialogFooter className="mt-4 gap-2 pt-4 border-t shrink-0">
-                    <Button type="button" className="w-full bg-primary font-bold text-white hover:bg-primary/90" onClick={() => setIsSuppliesDialogOpen(false)}>
-                      Confirmar y Regresar
+                    <Button
+                      type="button"
+                      className="w-full bg-primary font-bold text-white hover:bg-primary/90 gap-2"
+                      onClick={async () => {
+                        const officialSum = Number(
+                          newProjectProducts
+                            .filter(p => !p.parentCode)
+                            .reduce((acc, curr) => acc + ((Number(curr.quantity) || 0) * (Number(curr.unitPrice) || 0)), 0)
+                            .toFixed(2)
+                        )
+                        if (officialSum > 0) {
+                          setNewProject(prev => ({ ...prev, targetSaleAmount: officialSum }))
+                        }
+                        if (editingProject) {
+                          try {
+                            await updateProject(db, editingProject.id, {
+                              expectedProducts: newProjectProducts,
+                              ...(officialSum > 0 ? { targetSaleAmount: officialSum } : {}),
+                            })
+                            toast({
+                              title: "✅ Suministros guardados",
+                              description: "Los renglones quedaron actualizados directamente en la base de datos.",
+                            })
+                          } catch (err: any) {
+                            toast({ title: "Error al guardar suministros", description: err.message, variant: "destructive" })
+                            return
+                          }
+                        }
+                        setIsSuppliesDialogOpen(false)
+                      }}
+                    >
+                      <CheckCircle2 className="h-4 w-4" />
+                      {editingProject ? 'Guardar Suministros en Base de Datos' : 'Confirmar y Regresar'}
                     </Button>
                   </DialogFooter>
                 </DialogContent>
@@ -4986,6 +5240,19 @@ export default function InstitutionalModule() {
                       )}
                     </Button>
                     <Button
+                      variant="outline"
+                      size="sm"
+                      className="gap-2 border-amber-500/50 text-amber-600 dark:text-amber-400 hover:bg-amber-500/10 font-bold text-xs w-full sm:w-auto h-9"
+                      onClick={() => {
+                        setProjectInvoicesSearch('')
+                        setIsProjectInvoicesModalOpen(true)
+                      }}
+                      title="Ver y editar manualmente cualquier factura, convertir cajas a unidades o reasignar renglones"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                      Editar Facturas Manual ({projectTransactions.length})
+                    </Button>
+                    <Button
                      variant="outline"
                      size="sm"
                      className="gap-2 border-blue-600/40 text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950/20 font-bold text-xs w-full sm:w-auto h-9"
@@ -5194,6 +5461,25 @@ export default function InstitutionalModule() {
                               <Button
                                 variant="outline"
                                 size="sm"
+                                className="h-8 text-xs font-semibold gap-1.5"
+                                onClick={() =>
+                                  setEditingOcLine({
+                                    isNew: true,
+                                    originalCode: '',
+                                    code: `R-${(currentProject.expectedProducts?.length || 0) + 1}`,
+                                    description: '',
+                                    unit: 'Unidad',
+                                    quantity: 1,
+                                    unitPrice: 0,
+                                  })
+                                }
+                              >
+                                <Plus className="h-3.5 w-3.5" />
+                                Añadir Renglón
+                              </Button>
+                              <Button
+                                variant="outline"
+                                size="sm"
                                 className="h-8 text-xs font-semibold gap-1.5 border-primary/30 text-primary hover:bg-primary/10"
                                 onClick={() => setIsKitConfigOpen(true)}
                               >
@@ -5299,6 +5585,26 @@ export default function InstitutionalModule() {
                                                 {row.ep.code || `R-${idx + 1}`}
                                               </Badge>
                                               <span className="font-semibold">{row.ep.description}</span>
+                                              <Button
+                                                type="button"
+                                                variant="ghost"
+                                                size="sm"
+                                                className="h-5 px-1.5 text-[10px] text-muted-foreground hover:text-primary hover:bg-primary/10 gap-1"
+                                                onClick={() =>
+                                                  setEditingOcLine({
+                                                    isNew: false,
+                                                    originalCode: row.ep.code,
+                                                    code: row.ep.code,
+                                                    description: row.ep.description,
+                                                    unit: row.ep.unit || 'Unidad',
+                                                    quantity: row.ep.quantity,
+                                                    unitPrice: row.ep.unitPrice,
+                                                  })
+                                                }
+                                                title="Editar manualmente este renglón (cantidad, precio, descripción o eliminar)"
+                                              >
+                                                <Pencil className="h-2.5 w-2.5" /> Editar
+                                              </Button>
                                               {row.isKit && (
                                                 <Badge variant="outline" className="text-[9px] py-0 px-1.5 border-indigo-500/40 text-indigo-600 dark:text-indigo-400 bg-indigo-500/10 gap-1 font-semibold">
                                                   <Layers className="h-2.5 w-2.5" />
@@ -6114,151 +6420,282 @@ export default function InstitutionalModule() {
         </DialogContent>
       </Dialog>
 
-      <Dialog open={editingTransaction !== null} onOpenChange={(open) => { if (!open) setEditingTransaction(null) }}>
-        <DialogContent className="sm:max-w-[800px] w-[95vw] max-h-[85vh] flex flex-col p-6 overflow-hidden">
-          <DialogHeader className="pb-4 border-b">
-            <DialogTitle className="text-xl font-bold font-headline">Editar DTE (Factura/Remisión)</DialogTitle>
-            <CardDescription>
-              Modifique las cantidades o descripciones de esta transacción para ajustarla al proyecto actual.
-            </CardDescription>
+      <Dialog open={editingTransaction !== null} onOpenChange={(open) => { if (!open) { setEditingTransaction(null); setBoxMultiplierInputs({}); } }}>
+        <DialogContent className="sm:max-w-[980px] w-[96vw] max-h-[88vh] flex flex-col p-6 overflow-hidden">
+          <DialogHeader className="pb-3 border-b shrink-0">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <DialogTitle className="text-xl font-bold font-headline">
+                  Editar Manualmente DTE ({editingTransaction?.invoiceNumber || 'Factura / Remisión'})
+                </DialogTitle>
+                <CardDescription className="text-xs">
+                  Proveedor / Entidad: <strong>{editingTransaction?.entityName}</strong> • Convierte cajas a unidades, reasigna renglones OC o elimina ítems que no van.
+                </CardDescription>
+              </div>
+              <label className="flex items-center gap-2 text-xs bg-amber-500/10 border border-amber-500/30 rounded-lg px-3 py-1.5 cursor-pointer select-none shrink-0">
+                <input
+                  type="checkbox"
+                  checked={keepLineTotalOnQtyEdit}
+                  onChange={(e) => setKeepLineTotalOnQtyEdit(e.target.checked)}
+                  className="h-3.5 w-3.5 accent-amber-600 rounded"
+                />
+                <span className="font-semibold text-foreground">
+                  Mantener Subtotal fijo al cambiar Cantidad (recalcula P.U.)
+                </span>
+              </label>
+            </div>
           </DialogHeader>
 
-          <div className="flex-1 overflow-y-auto space-y-4 py-4">
-            {editingTransaction && (
-              <div className="border border-border rounded-lg overflow-hidden">
-                <table className="w-full text-sm">
-                  <thead className="bg-muted border-b border-border text-xs">
-                    <tr>
-                      <th className="p-2 text-left font-bold text-muted-foreground w-20">Cant.</th>
-                      <th className="p-2 text-left font-bold text-muted-foreground">Código</th>
-                      <th className="p-2 text-left font-bold text-muted-foreground">Descripción en Factura</th>
-                      <th className="p-2 text-left font-bold text-muted-foreground min-w-[180px]">Unificar a Ítem OC</th>
-                      <th className="p-2 text-right font-bold text-muted-foreground">P.U.</th>
-                      <th className="p-2 text-right font-bold text-muted-foreground">Subtotal</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-border bg-card">
-                    {(editingTransaction.items || []).map((item, idx) => (
-                      <tr key={idx} className="hover:bg-muted/30 transition-colors">
-                        <td className="p-2">
-                          <Input 
-                            type="number" 
-                            className="h-8 w-20 text-xs" 
-                            value={item?.quantity || 0} 
-                            onChange={(e) => {
-                              const newQty = Number(e.target.value);
-                              const newItems = [...(editingTransaction.items || [])];
-                              newItems[idx] = { ...item, quantity: newQty, lineTotal: newQty * (item?.unitPrice || 0) };
-                              setEditingTransaction({ ...editingTransaction, items: newItems });
-                            }} 
-                          />
-                        </td>
-                        <td className="p-2">
-                          <Input 
-                            className="h-8 text-xs font-mono" 
-                            value={item?.code || ''} 
-                            onChange={(e) => {
-                              const newItems = [...(editingTransaction.items || [])];
-                              newItems[idx] = { ...item, code: e.target.value };
-                              setEditingTransaction({ ...editingTransaction, items: newItems });
-                            }} 
-                          />
-                        </td>
-                        <td className="p-2">
-                          <Input 
-                            className="h-8 text-xs" 
-                            value={item?.description || ''} 
-                            onChange={(e) => {
-                              const newItems = [...(editingTransaction.items || [])];
-                              newItems[idx] = { ...item, description: e.target.value };
-                              setEditingTransaction({ ...editingTransaction, items: newItems });
-                            }} 
-                          />
-                        </td>
-                        <td className="p-2">
-                          <select
-                            value={item?.matchedProductCode || getMatchingExpectedProduct(item, currentProject?.expectedProducts || [])?.code || '__UNMATCHED__'}
-                            onChange={(e) => {
-                              const newItems = [...(editingTransaction.items || [])];
-                              newItems[idx] = { ...item, matchedProductCode: e.target.value };
-                              setEditingTransaction({ ...editingTransaction, items: newItems });
-                            }}
-                            className="w-full h-8 text-[11px] rounded border bg-background px-2 text-foreground"
-                          >
-                            <option value="__UNMATCHED__">📦 Sin vincular (Excedente)</option>
-                            {(currentProject?.expectedProducts || []).map((ep) => (
-                              <option key={ep.code} value={ep.code}>
-                                {ep.parentCode 
-                                  ? `  ↳ [Insumo: ${ep.code}] ${ep.description.slice(0, 26)}`
-                                  : `🌟 [Oficial: ${ep.code}] ${ep.description.slice(0, 26)}`}
-                              </option>
-                            ))}
-                          </select>
-                        </td>
-                        <td className="p-2">
-                          <Input 
-                            type="number" 
-                            className="h-8 w-24 text-xs text-right" 
-                            value={item?.unitPrice || 0} 
-                            onChange={(e) => {
-                              const newPrice = Number(e.target.value);
-                              const newItems = [...(editingTransaction.items || [])];
-                              newItems[idx] = { ...item, unitPrice: newPrice, lineTotal: (item?.quantity || 0) * newPrice };
-                              setEditingTransaction({ ...editingTransaction, items: newItems });
-                            }} 
-                          />
-                        </td>
-                        <td className="p-2 text-right font-bold text-foreground">
-                          ${((item?.quantity || 0) * (item?.unitPrice || 0)).toLocaleString('en-US', { minimumFractionDigits: 2 })}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-            
-            {editingTransaction && (
-              <div className="flex justify-end mt-4">
-                <div className="w-[250px] space-y-1.5 border border-border p-3 rounded-lg bg-muted/30 text-[11px]">
-                  <div className="flex justify-between text-muted-foreground">
-                    <span>Subtotal:</span>
-                    <span className="text-foreground">
-                      ${(editingTransaction.items || []).reduce((acc, item) => acc + (item.quantity * item.unitPrice), 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                    </span>
+          <div className="flex-1 overflow-y-auto space-y-4 py-3">
+            {editingTransaction && (() => {
+              const txProject = projects.find(p => p.id === editingTransaction.projectId) || currentProject;
+              const ocOptions = txProject?.expectedProducts || [];
+              const liveSubtotal = (editingTransaction.items || []).reduce(
+                (acc, item) => acc + (Number(item?.lineTotal) || ((Number(item?.quantity) || 0) * (Number(item?.unitPrice) || 0))),
+                0
+              );
+              const isCcfOrNc = editingTransaction.documentType === '03' || editingTransaction.documentType === '05';
+              const liveTax = isCcfOrNc ? liveSubtotal * 0.13 : 0;
+              const ret = Number(editingTransaction.retentionAmount) || 0;
+              const perc = Number(editingTransaction.perceptionAmount) || 0;
+              const liveTotal = liveSubtotal + liveTax - ret + perc;
+
+              return (
+                <>
+                  <div className="border border-border rounded-lg overflow-x-auto">
+                    <table className="w-full text-xs">
+                      <thead className="bg-muted border-b border-border text-[11px]">
+                        <tr>
+                          <th className="p-2 text-center font-bold text-muted-foreground w-[44px]">Quitar</th>
+                          <th className="p-2 text-left font-bold text-muted-foreground w-[90px]">Cant.</th>
+                          <th className="p-2 text-left font-bold text-amber-600 dark:text-amber-400 w-[135px]" title="Escribe cuántas unidades trae cada caja y presiona × para convertir sin cambiar el total">
+                            📦 Cajas → Unid.
+                          </th>
+                          <th className="p-2 text-left font-bold text-muted-foreground min-w-[180px]">Descripción en Factura</th>
+                          <th className="p-2 text-left font-bold text-muted-foreground min-w-[200px]">Unificar en Renglón OC</th>
+                          <th className="p-2 text-right font-bold text-muted-foreground w-[95px]">P. Unit.</th>
+                          <th className="p-2 text-right font-bold text-muted-foreground w-[105px]">Subtotal ($)</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-border bg-card">
+                        {(editingTransaction.items || []).map((item, idx) => {
+                          const currentLineTotal = Number(item?.lineTotal ?? ((item?.quantity || 0) * (item?.unitPrice || 0)));
+                          const multVal = boxMultiplierInputs[idx] ?? '';
+                          return (
+                            <tr key={idx} className="hover:bg-muted/30 transition-colors">
+                              <td className="p-2 text-center">
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="icon"
+                                  className="h-7 w-7 bg-rose-600/15 border-rose-500/50 text-rose-500 hover:bg-rose-600 hover:text-white"
+                                  onClick={() => {
+                                    const newItems = (editingTransaction.items || []).filter((_, i) => i !== idx);
+                                    setEditingTransaction({ ...editingTransaction, items: newItems });
+                                  }}
+                                  title="Quitar esta línea de la factura"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </Button>
+                              </td>
+                              <td className="p-2">
+                                <Input
+                                  type="number"
+                                  step="any"
+                                  className="h-8 w-20 text-xs font-bold"
+                                  value={item?.quantity ?? 0}
+                                  onChange={(e) => {
+                                    const newQty = Number(e.target.value);
+                                    const newItems = [...(editingTransaction.items || [])];
+                                    if (keepLineTotalOnQtyEdit && newQty > 0 && currentLineTotal > 0) {
+                                      const recalcUnitPrice = Number((currentLineTotal / newQty).toFixed(4));
+                                      newItems[idx] = { ...item, quantity: newQty, unitPrice: recalcUnitPrice, lineTotal: currentLineTotal };
+                                    } else {
+                                      newItems[idx] = { ...item, quantity: newQty, lineTotal: Number((newQty * (item?.unitPrice || 0)).toFixed(2)) };
+                                    }
+                                    setEditingTransaction({ ...editingTransaction, items: newItems });
+                                  }}
+                                />
+                              </td>
+                              <td className="p-2">
+                                <div className="flex items-center gap-1">
+                                  <Input
+                                    type="number"
+                                    placeholder="u/caja"
+                                    value={multVal}
+                                    onChange={(e) => setBoxMultiplierInputs(prev => ({ ...prev, [idx]: e.target.value }))}
+                                    className="h-8 w-16 text-[11px] px-1.5 border-amber-500/40"
+                                  />
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={!Number(multVal) || Number(multVal) <= 0}
+                                    onClick={() => {
+                                      const factor = Number(multVal);
+                                      if (!factor || factor <= 0) return;
+                                      const origQty = Number(item?.quantity) || 1;
+                                      const newQty = Number((origQty * factor).toFixed(4));
+                                      const fixedTotal = currentLineTotal;
+                                      const newUnitPrice = newQty > 0 ? Number((fixedTotal / newQty).toFixed(4)) : Number(item?.unitPrice || 0);
+                                      const baseDesc = (item?.description || '').replace(/\s*\[Corregido:.*?\]$/i, '');
+                                      const newDesc = `${baseDesc} [Corregido: ${origQty} cajas x ${factor} u = ${newQty} u]`;
+                                      const newItems = [...(editingTransaction.items || [])];
+                                      newItems[idx] = {
+                                        ...item,
+                                        quantity: newQty,
+                                        unitPrice: newUnitPrice,
+                                        lineTotal: fixedTotal,
+                                        description: newDesc,
+                                      };
+                                      setEditingTransaction({ ...editingTransaction, items: newItems });
+                                      setBoxMultiplierInputs(prev => ({ ...prev, [idx]: '' }));
+                                    }}
+                                    className="h-8 px-2 text-[11px] font-bold border-amber-500/50 text-amber-600 hover:bg-amber-500 hover:text-white"
+                                    title="Multiplicar cantidad por unidades/caja manteniendo el subtotal intacto"
+                                  >
+                                    ×U
+                                  </Button>
+                                </div>
+                              </td>
+                              <td className="p-2">
+                                <Input
+                                  className="h-8 text-xs"
+                                  value={item?.description || ''}
+                                  onChange={(e) => {
+                                    const newItems = [...(editingTransaction.items || [])];
+                                    newItems[idx] = { ...item, description: e.target.value };
+                                    setEditingTransaction({ ...editingTransaction, items: newItems });
+                                  }}
+                                />
+                              </td>
+                              <td className="p-2">
+                                <select
+                                  value={item?.matchedProductCode || getMatchingExpectedProduct(item, ocOptions)?.code || '__UNMATCHED__'}
+                                  onChange={(e) => {
+                                    const newItems = [...(editingTransaction.items || [])];
+                                    newItems[idx] = { ...item, matchedProductCode: e.target.value };
+                                    setEditingTransaction({ ...editingTransaction, items: newItems });
+                                  }}
+                                  className="w-full h-8 text-[11px] rounded border bg-background px-2 text-foreground"
+                                >
+                                  <option value="__UNMATCHED__">📦 Sin vincular (Excedente)</option>
+                                  {ocOptions.map((ep) => (
+                                    <option key={ep.code} value={ep.code}>
+                                      {ep.parentCode
+                                        ? `  ↳ [Insumo: ${ep.code}] ${ep.description.slice(0, 34)}`
+                                        : `🌟 [Oficial: ${ep.code}] ${ep.description.slice(0, 34)} (OC: ${ep.quantity})`}
+                                    </option>
+                                  ))}
+                                </select>
+                              </td>
+                              <td className="p-2">
+                                <Input
+                                  type="number"
+                                  step="any"
+                                  className="h-8 w-24 text-xs text-right"
+                                  value={item?.unitPrice ?? 0}
+                                  onChange={(e) => {
+                                    const newPrice = Number(e.target.value);
+                                    const newItems = [...(editingTransaction.items || [])];
+                                    newItems[idx] = { ...item, unitPrice: newPrice, lineTotal: Number(((item?.quantity || 0) * newPrice).toFixed(2)) };
+                                    setEditingTransaction({ ...editingTransaction, items: newItems });
+                                  }}
+                                />
+                              </td>
+                              <td className="p-2">
+                                <Input
+                                  type="number"
+                                  step="any"
+                                  className="h-8 w-24 text-xs text-right font-bold"
+                                  value={Number(currentLineTotal.toFixed(2))}
+                                  onChange={(e) => {
+                                    const newTotal = Number(e.target.value);
+                                    const qty = Number(item?.quantity) || 1;
+                                    const newItems = [...(editingTransaction.items || [])];
+                                    newItems[idx] = {
+                                      ...item,
+                                      lineTotal: newTotal,
+                                      unitPrice: qty > 0 ? Number((newTotal / qty).toFixed(4)) : Number(item?.unitPrice || 0),
+                                    };
+                                    setEditingTransaction({ ...editingTransaction, items: newItems });
+                                  }}
+                                />
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
                   </div>
-                  {editingTransaction.documentType === '03' && (
-                    <div className="flex justify-between text-muted-foreground">
-                      <span>IVA (13%):</span>
-                      <span className="text-foreground">
-                        ${((editingTransaction.items || []).reduce((acc, item) => acc + (item.quantity * item.unitPrice), 0) * 0.13).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                      </span>
+
+                  <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="gap-1.5 text-xs"
+                      onClick={() => {
+                        const defaultCode = ocOptions[0]?.code || '';
+                        const newItems = [
+                          ...(editingTransaction.items || []),
+                          {
+                            code: 'S/C',
+                            description: 'Nuevo ítem',
+                            quantity: 1,
+                            unitPrice: 0,
+                            lineTotal: 0,
+                            ...(defaultCode ? { matchedProductCode: defaultCode } : {}),
+                          },
+                        ];
+                        setEditingTransaction({ ...editingTransaction, items: newItems });
+                      }}
+                    >
+                      <Plus className="h-3.5 w-3.5" /> Añadir Línea a esta Factura
+                    </Button>
+
+                    <div className="w-full sm:w-[270px] space-y-1.5 border border-border p-3 rounded-lg bg-muted/30 text-[11px]">
+                      <div className="flex justify-between text-muted-foreground">
+                        <span>Subtotal:</span>
+                        <span className="text-foreground font-mono">
+                          ${liveSubtotal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                        </span>
+                      </div>
+                      {isCcfOrNc && (
+                        <div className="flex justify-between text-muted-foreground">
+                          <span>IVA (13%):</span>
+                          <span className="text-foreground font-mono">
+                            ${liveTax.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                          </span>
+                        </div>
+                      )}
+                      <div className="flex justify-between text-sm font-black text-foreground border-t border-border pt-1.5 mt-1.5">
+                        <span>TOTAL FACTURA:</span>
+                        <span className="font-mono">
+                          ${liveTotal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                        </span>
+                      </div>
                     </div>
-                  )}
-                  <div className="flex justify-between text-sm font-black text-foreground border-t border-border pt-1.5 mt-1.5">
-                    <span>TOTAL PROYECTADO:</span>
-                    <span>
-                      ${((editingTransaction.items || []).reduce((acc, item) => acc + (item.quantity * item.unitPrice), 0) * (editingTransaction.documentType === '03' ? 1.13 : 1)).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                    </span>
                   </div>
-                </div>
-              </div>
-            )}
+                </>
+              );
+            })()}
           </div>
 
-          <DialogFooter className="mt-4 border-t border-border pt-4">
-            <Button variant="outline" size="sm" onClick={() => setEditingTransaction(null)}>
+          <DialogFooter className="mt-2 border-t border-border pt-3 flex justify-between gap-2 shrink-0">
+            <Button variant="outline" size="sm" onClick={() => { setEditingTransaction(null); setBoxMultiplierInputs({}); }}>
               Cancelar
             </Button>
-            <Button size="sm" className="bg-primary hover:bg-primary/90" onClick={handleEditTransactionSave}>
-              Guardar Cambios
+            <Button size="sm" className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold gap-1.5" onClick={handleEditTransactionSave}>
+              <CheckCircle2 className="h-4 w-4" /> Guardar Cambios en Base de Datos
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
       {/* Modal: Detalle de Entregas e Historial por Producto */}
       <Dialog open={!!viewingProductDetail} onOpenChange={(open) => !open && setViewingProductDetail(null)}>
-        <DialogContent className="sm:max-w-[820px] w-[95vw] max-h-[85vh] overflow-y-auto">
+        <DialogContent className="sm:max-w-[860px] w-[95vw] max-h-[85vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2 text-lg font-bold">
               <Eye className="h-5 w-5 text-primary" />
@@ -6317,6 +6754,7 @@ export default function InstitutionalModule() {
                       <TableHead className="text-right">Cant.</TableHead>
                       <TableHead className="text-right">P. Unit</TableHead>
                       <TableHead className="text-right font-bold">Total ($)</TableHead>
+                      <TableHead className="text-center">Manual</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -6330,6 +6768,7 @@ export default function InstitutionalModule() {
                         });
 
                         return matchingItems.map(item => ({
+                          tx,
                           txId: tx.id,
                           date: tx.issueDate,
                           docNum: tx.invoiceNumber || 'S/N',
@@ -6347,7 +6786,7 @@ export default function InstitutionalModule() {
                       if (matchingEvents.length === 0) {
                         return (
                           <TableRow>
-                            <TableCell colSpan={7} className="h-24 text-center text-muted-foreground italic">
+                            <TableCell colSpan={8} className="h-24 text-center text-muted-foreground italic">
                               No hay productos de facturas ni movimientos unificados en este renglón aún.
                             </TableCell>
                           </TableRow>
@@ -6373,6 +6812,20 @@ export default function InstitutionalModule() {
                           <TableCell className="text-right font-bold">{evt.quantity}</TableCell>
                           <TableCell className="text-right text-muted-foreground">${evt.unitPrice.toFixed(2)}</TableCell>
                           <TableCell className="text-right font-bold text-foreground">${evt.lineTotal.toFixed(2)}</TableCell>
+                          <TableCell className="text-center">
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              className="h-7 px-2 text-[10px] gap-1 font-bold"
+                              onClick={() => {
+                                setViewingProductDetail(null)
+                                setEditingTransaction(evt.tx)
+                              }}
+                            >
+                              <Pencil className="h-3 w-3" /> Editar
+                            </Button>
+                          </TableCell>
                         </TableRow>
                       ));
                     })()}
@@ -6384,6 +6837,233 @@ export default function InstitutionalModule() {
 
           <DialogFooter className="mt-2">
             <Button variant="outline" size="sm" onClick={() => setViewingProductDetail(null)}>
+              Cerrar
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Modal: Editar / Añadir Manualmente un Renglón de la OC */}
+      <Dialog open={editingOcLine !== null} onOpenChange={(open) => !open && setEditingOcLine(null)}>
+        <DialogContent className="sm:max-w-[520px] w-[95vw]">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-lg font-bold">
+              <Pencil className="h-4 w-4 text-primary" />
+              {editingOcLine?.isNew ? 'Añadir Renglón a la Orden de Compra' : `Editar Renglón [${editingOcLine?.originalCode}]`}
+            </DialogTitle>
+            <CardDescription className="text-xs">
+              Ajusta manualmente el código, descripción, unidad, cantidad contratada o precio unitario del renglón.
+            </CardDescription>
+          </DialogHeader>
+
+          {editingOcLine && (
+            <div className="space-y-3 py-2 text-xs">
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <Label className="text-xs">Código / N° Renglón</Label>
+                  <Input
+                    value={editingOcLine.code}
+                    onChange={(e) => setEditingOcLine({ ...editingOcLine, code: e.target.value })}
+                    className="h-9 text-xs font-mono"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-xs">Unidad de Medida</Label>
+                  <Input
+                    value={editingOcLine.unit}
+                    onChange={(e) => setEditingOcLine({ ...editingOcLine, unit: e.target.value })}
+                    placeholder="Unidad, Galón, Cubeta..."
+                    className="h-9 text-xs"
+                  />
+                </div>
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs">Descripción Oficial del Renglón</Label>
+                <Textarea
+                  value={editingOcLine.description}
+                  onChange={(e) => setEditingOcLine({ ...editingOcLine, description: e.target.value })}
+                  className="text-xs min-h-[80px]"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <Label className="text-xs">Cantidad Contratada</Label>
+                  <Input
+                    type="number"
+                    step="any"
+                    value={editingOcLine.quantity}
+                    onChange={(e) => setEditingOcLine({ ...editingOcLine, quantity: Number(e.target.value) })}
+                    className="h-9 text-xs font-bold"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-xs">Precio Unitario Venta ($)</Label>
+                  <Input
+                    type="number"
+                    step="any"
+                    value={editingOcLine.unitPrice}
+                    onChange={(e) => setEditingOcLine({ ...editingOcLine, unitPrice: Number(e.target.value) })}
+                    className="h-9 text-xs font-bold"
+                  />
+                </div>
+              </div>
+              <div className="p-2.5 rounded-lg bg-muted/40 border flex justify-between items-center text-xs">
+                <span className="text-muted-foreground">Subtotal de este renglón:</span>
+                <strong className="font-mono text-sm text-primary">
+                  ${((Number(editingOcLine.quantity) || 0) * (Number(editingOcLine.unitPrice) || 0)).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                </strong>
+              </div>
+            </div>
+          )}
+
+          <DialogFooter className="flex flex-col sm:flex-row justify-between gap-2 pt-2 border-t">
+            <div>
+              {editingOcLine && !editingOcLine.isNew && (
+                <Button
+                  type="button"
+                  variant="destructive"
+                  size="sm"
+                  className="gap-1.5 text-xs"
+                  onClick={() => handleDeleteOcLineManual(editingOcLine.originalCode)}
+                >
+                  <Trash2 className="h-3.5 w-3.5" /> Eliminar Renglón
+                </Button>
+              )}
+            </div>
+            <div className="flex gap-2">
+              <Button variant="outline" size="sm" onClick={() => setEditingOcLine(null)}>
+                Cancelar
+              </Button>
+              <Button size="sm" className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold gap-1.5" onClick={() => handleSaveOcLineManual(true)}>
+                <CheckCircle2 className="h-3.5 w-3.5" /> Guardar Renglón
+              </Button>
+            </div>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Modal: Gestor Manual de Todas las Facturas del Proyecto */}
+      <Dialog open={isProjectInvoicesModalOpen} onOpenChange={setIsProjectInvoicesModalOpen}>
+        <DialogContent className="sm:max-w-[880px] w-[95vw] max-h-[85vh] flex flex-col p-6 overflow-hidden">
+          <DialogHeader className="pb-3 border-b shrink-0">
+            <DialogTitle className="flex items-center gap-2 text-lg font-bold">
+              <ReceiptText className="h-5 w-5 text-amber-500" />
+              Facturas y Documentos del Proyecto ({projectTransactions.length})
+            </DialogTitle>
+            <CardDescription className="text-xs">
+              Haz clic en <strong>Editar Ítems / Cajas</strong> en cualquier factura para ajustar cantidades, convertir cajas a unidades, reasignar renglones de la OC o quitar líneas manualmente.
+            </CardDescription>
+          </DialogHeader>
+
+          <div className="py-2 shrink-0">
+            <Input
+              placeholder="Buscar por proveedor, número de factura o producto..."
+              value={projectInvoicesSearch}
+              onChange={(e) => setProjectInvoicesSearch(e.target.value)}
+              className="h-9 text-xs"
+            />
+          </div>
+
+          <div className="flex-1 overflow-y-auto border rounded-lg">
+            <Table className="text-xs">
+              <TableHeader className="bg-muted/60 sticky top-0 z-10">
+                <TableRow>
+                  <TableHead>Fecha</TableHead>
+                  <TableHead>Tipo</TableHead>
+                  <TableHead>Proveedor / Entidad</TableHead>
+                  <TableHead>Factura / Resumen de Ítems</TableHead>
+                  <TableHead className="text-right">Total</TableHead>
+                  <TableHead className="text-right">Acciones Manuales</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {(() => {
+                  const q = stripAccents(projectInvoicesSearch)
+                  const filtered = projectTransactions.filter(tx => {
+                    if (!q) return true
+                    return (
+                      stripAccents(tx.entityName || '').includes(q) ||
+                      stripAccents(tx.invoiceNumber || '').includes(q) ||
+                      (tx.items || []).some(it => stripAccents(it.description || '').includes(q))
+                    )
+                  })
+
+                  if (filtered.length === 0) {
+                    return (
+                      <TableRow>
+                        <TableCell colSpan={6} className="h-24 text-center text-muted-foreground italic">
+                          No hay facturas registradas en este proyecto que coincidan con la búsqueda.
+                        </TableCell>
+                      </TableRow>
+                    )
+                  }
+
+                  return filtered.map((tx) => (
+                    <TableRow key={tx.id} className="hover:bg-muted/30">
+                      <TableCell className="whitespace-nowrap text-muted-foreground text-[11px]">
+                        {tx.issueDate ? new Date(tx.issueDate).toLocaleDateString() : '—'}
+                      </TableCell>
+                      <TableCell>
+                        {tx.type === 'purchase' && (
+                          <Badge className={cn("text-[9px]", tx.documentType === '05' ? "bg-amber-600" : "bg-rose-600")}>
+                            {tx.documentType === '05' ? 'NC Compra' : 'Compra'}
+                          </Badge>
+                        )}
+                        {tx.type === 'sale' && <Badge className="bg-emerald-600 text-[9px]">Venta</Badge>}
+                        {tx.type === 'remission' && <Badge className="bg-blue-600 text-[9px]">Remisión</Badge>}
+                      </TableCell>
+                      <TableCell className="font-semibold max-w-[170px] truncate" title={tx.entityName}>
+                        {tx.entityName || '—'}
+                      </TableCell>
+                      <TableCell className="max-w-[260px]">
+                        <div className="font-mono text-[10px] text-foreground truncate" title={tx.invoiceNumber}>
+                          {tx.invoiceNumber}
+                        </div>
+                        <div className="text-[10px] text-muted-foreground truncate">
+                          {(tx.items || []).length} ítem(s): {(tx.items || []).slice(0, 2).map(i => `${i.quantity}x ${i.description}`).join(' • ')}
+                        </div>
+                      </TableCell>
+                      <TableCell className="text-right font-mono font-bold">
+                        ${Number(tx.totalAmount || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      </TableCell>
+                      <TableCell className="text-right">
+                        <div className="flex items-center justify-end gap-1.5">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="h-7 px-2.5 text-[11px] font-bold gap-1 border-amber-500/50 text-amber-600 hover:bg-amber-500 hover:text-white"
+                            onClick={() => {
+                              setEditingTransaction(tx)
+                            }}
+                          >
+                            <Pencil className="h-3 w-3" /> Editar Ítems / Cajas
+                          </Button>
+                          <Button
+                            type="button"
+                            size="icon"
+                            variant="outline"
+                            className="h-7 w-7 bg-rose-600/10 border-rose-500/40 text-rose-500 hover:bg-rose-600 hover:text-white"
+                            onClick={async () => {
+                              if (!confirm(`¿Eliminar permanentemente la factura ${tx.invoiceNumber} ($${tx.totalAmount.toFixed(2)})?`)) return
+                              await deleteTransaction(db, tx.id)
+                              toast({ title: "🗑️ Factura eliminada" })
+                            }}
+                            title="Eliminar esta factura"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </Button>
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  ))
+                })()}
+              </TableBody>
+            </Table>
+          </div>
+
+          <DialogFooter className="pt-3 border-t shrink-0">
+            <Button variant="outline" size="sm" onClick={() => setIsProjectInvoicesModalOpen(false)}>
               Cerrar
             </Button>
           </DialogFooter>

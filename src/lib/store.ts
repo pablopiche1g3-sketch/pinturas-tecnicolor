@@ -19,7 +19,7 @@ function sanitizeForFirestore<T>(data: T): T {
   return JSON.parse(
     JSON.stringify(data, (_key, value) => {
       if (value === undefined) return null;
-      if (typeof value === 'number' && Number.isNaN(value)) return 0;
+      if (typeof value === 'number' && !Number.isFinite(value)) return 0;
       return value;
     })
   );
@@ -176,8 +176,8 @@ export interface Transaction {
   costBasis: number;
   gain: number;
   isVoided?: boolean;
-  voidReason?: string;
-  relatedDocumentNumber?: string;
+  voidReason?: string | null;
+  relatedDocumentNumber?: string | null;
 }
 
 interface LedgerState {
@@ -195,13 +195,13 @@ interface LedgerActions {
   addEntity: (db: Firestore, entity: Omit<Entity, 'id' | 'createdAt'>) => Promise<string>;
   deleteEntity: (db: Firestore, id: string) => void;
   addProject: (db: Firestore, project: Omit<Project, 'id' | 'createdAt' | 'documents'>) => Promise<string>;
-  updateProject: (db: Firestore, id: string, updates: Partial<Project>) => void;
-  deleteProject: (db: Firestore, id: string) => void;
+  updateProject: (db: Firestore, id: string, updates: Partial<Project>) => Promise<void>;
+  deleteProject: (db: Firestore, id: string) => Promise<void>;
   mergeProjects: (db: Firestore, sourceProjectId: string, targetProjectId: string, sourceProject: Project, targetProject: Project, transactions: Transaction[]) => Promise<void>;
-  addTransaction: (db: Firestore, transaction: Omit<Transaction, 'id'>) => void;
-  updateTransaction: (db: Firestore, id: string, updates: Partial<Transaction>) => void;
-  voidTransaction: (db: Firestore, id: string, reason: string, relatedDoc?: string) => void;
-  deleteTransaction: (db: Firestore, id: string) => void;
+  addTransaction: (db: Firestore, transaction: Omit<Transaction, 'id'>) => Promise<string>;
+  updateTransaction: (db: Firestore, id: string, updates: Partial<Transaction>) => Promise<void>;
+  voidTransaction: (db: Firestore, id: string, reason: string, relatedDoc?: string) => Promise<void>;
+  deleteTransaction: (db: Firestore, id: string) => Promise<void>;
   addToInventory: (db: Firestore, items: Omit<InventoryItem, 'id' | 'dateAdded'>[]) => void;
   removeFromInventory: (db: Firestore, id: string) => void;
   updateInventoryQuantity: (db: Firestore, id: string, newQuantity: number) => void;
@@ -288,13 +288,20 @@ export const useLedgerStore = create<LedgerState & LedgerActions>((set, get) => 
     return docRef.id;
   },
 
-  updateProject: (db, id, updates) => {
-    updateDoc(doc(db, 'projects', id), sanitizeForFirestore(updates));
+  updateProject: async (db, id, updates) => {
+    const cleanUpdates = sanitizeForFirestore(updates);
+    // Actualización optimista inmediata en memoria para reflejo instantáneo
+    set((state) => ({
+      projects: state.projects.map((p) => (p.id === id ? { ...p, ...cleanUpdates } : p)),
+    }));
+    await updateDoc(doc(db, 'projects', id), cleanUpdates as any);
   },
 
-  deleteProject: (db, id) => {
-    deleteDoc(doc(db, 'projects', id));
-    // Note: In production you might want to delete sub-transactions too
+  deleteProject: async (db, id) => {
+    set((state) => ({
+      projects: state.projects.filter((p) => p.id !== id),
+    }));
+    await deleteDoc(doc(db, 'projects', id));
   },
 
   mergeProjects: async (db, sourceProjectId, targetProjectId, sourceProject, targetProject, transactions) => {
@@ -341,33 +348,42 @@ export const useLedgerStore = create<LedgerState & LedgerActions>((set, get) => 
     await deleteDoc(doc(db, 'projects', sourceProjectId));
   },
 
-  addTransaction: (db, transaction) => {
-    addDoc(collection(db, 'transactions'), {
+  addTransaction: async (db, transaction) => {
+    const cleanTx = sanitizeForFirestore({
       ...transaction,
-      isVoided: false
+      isVoided: false,
     });
+    const docRef = await addDoc(collection(db, 'transactions'), cleanTx);
+    return docRef.id;
   },
 
-  updateTransaction: (db, id, updates) => {
-    // filter undefined fields to prevent firestore errors
-    const validUpdates = Object.entries(updates).reduce((acc, [k, v]) => {
-      if (v !== undefined) acc[k] = v;
-      else acc[k] = null;
-      return acc;
-    }, {} as any);
-    updateDoc(doc(db, 'transactions', id), validUpdates);
+  updateTransaction: async (db, id, updates) => {
+    const { id: _ignoredId, ...restUpdates } = updates as any;
+    const cleanUpdates = sanitizeForFirestore(restUpdates);
+    // Actualización optimista inmediata en memoria para que la UI y acciones en cadena vean el cambio al instante
+    set((state) => ({
+      transactions: state.transactions.map((t) => (t.id === id ? { ...t, ...cleanUpdates, id } : t)),
+    }));
+    await updateDoc(doc(db, 'transactions', id), cleanUpdates);
   },
 
-  voidTransaction: (db, id, reason, relatedDoc) => {
-    updateDoc(doc(db, 'transactions', id), {
+  voidTransaction: async (db, id, reason, relatedDoc) => {
+    const cleanVoid = sanitizeForFirestore({
       isVoided: true,
-      voidReason: reason,
-      relatedDocumentNumber: relatedDoc
+      voidReason: reason || 'Anulado',
+      relatedDocumentNumber: relatedDoc || null,
     });
+    set((state) => ({
+      transactions: state.transactions.map((t) => (t.id === id ? { ...t, ...cleanVoid } : t)),
+    }));
+    await updateDoc(doc(db, 'transactions', id), cleanVoid);
   },
 
-  deleteTransaction: (db, id) => {
-    deleteDoc(doc(db, 'transactions', id));
+  deleteTransaction: async (db, id) => {
+    set((state) => ({
+      transactions: state.transactions.filter((t) => t.id !== id),
+    }));
+    await deleteDoc(doc(db, 'transactions', id));
   },
 
   addToInventory: (db, items) => {
