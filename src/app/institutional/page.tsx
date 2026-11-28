@@ -213,8 +213,11 @@ export default function InstitutionalModule() {
     description: '',
     quantity: 1,
     unitPrice: 0,
-    lineTotal: 0
+    lineTotal: 0,
+    matchedProductCode: '',
   })
+  const [internalOcSearch, setInternalOcSearch] = React.useState('')
+  const [detailConvertInputs, setDetailConvertInputs] = React.useState<Record<string, string>>({})
 
   const [jsonInput, setJsonInput] = React.useState('')
   const [isProcessing, setIsProcessing] = React.useState(false)
@@ -3043,9 +3046,68 @@ export default function InstitutionalModule() {
 
   const handleAddManualItem = () => {
     if (!tempManualItem.description || tempManualItem.quantity <= 0) return
-    const lineTotal = tempManualItem.quantity * tempManualItem.unitPrice
-    setManualItems([...manualItems, { ...tempManualItem, lineTotal }])
-    setTempManualItem({ code: '', description: '', quantity: 1, unitPrice: 0, lineTotal: 0 })
+    const lineTotal = Number((tempManualItem.quantity * tempManualItem.unitPrice).toFixed(2))
+    const newItem: TransactionItem = {
+      code: tempManualItem.code || '',
+      description: tempManualItem.description,
+      quantity: Number(tempManualItem.quantity),
+      unitPrice: Number(tempManualItem.unitPrice) || 0,
+      lineTotal,
+      ...(tempManualItem.matchedProductCode ? { matchedProductCode: tempManualItem.matchedProductCode } : {}),
+    }
+    setManualItems([...manualItems, newItem])
+    setTempManualItem({ code: '', description: '', quantity: 1, unitPrice: 0, lineTotal: 0, matchedProductCode: '' })
+  }
+
+  // Conversión manual instantánea de unidades (cientos ×100, docenas ×12, cajas o cantidad libre) conservando el monto exacto
+  const handleQuickConvertPurchaseItem = async (
+    tx: Transaction,
+    itemIndex: number,
+    mode: 'multiply' | 'set',
+    value: number
+  ) => {
+    if (!tx || !tx.items || !tx.items[itemIndex] || !Number.isFinite(value) || value <= 0) return
+
+    const origItem = tx.items[itemIndex]
+    const origQty = Number(origItem.quantity) || 1
+    const fixedTotal = Number(
+      origItem.lineTotal !== undefined && origItem.lineTotal !== null
+        ? origItem.lineTotal
+        : origQty * (Number(origItem.unitPrice) || 0)
+    )
+    const newQty = mode === 'multiply' ? Number((origQty * value).toFixed(4)) : Number(value)
+    if (newQty <= 0) return
+
+    const newUnitPrice = Number((fixedTotal / newQty).toFixed(6))
+    const baseDesc = (origItem.description || '').replace(/\s*\[(Convertido|Corregido):.*?\]$/i, '').trim()
+    const tag = mode === 'multiply'
+      ? `[Convertido: ${origQty} x ${value} = ${newQty} u]`
+      : `[Convertido: ${origQty} → ${newQty} u]`
+
+    const updatedItems = tx.items.map((it, idx) => {
+      if (idx !== itemIndex) return it
+      return {
+        ...it,
+        quantity: newQty,
+        unitPrice: newUnitPrice,
+        lineTotal: fixedTotal,
+        description: `${baseDesc} ${tag}`,
+      }
+    })
+
+    try {
+      await updateTransaction(db, tx.id, { items: updatedItems })
+      toast({
+        title: `✅ Cantidad convertida: ${origQty} → ${newQty} u`,
+        description: `Total conservado exacto ($${fixedTotal.toFixed(2)}) • Nuevo P.U.: $${newUnitPrice.toFixed(newUnitPrice < 0.1 ? 4 : 2)}`,
+      })
+    } catch (err: any) {
+      toast({
+        title: "Error al convertir unidades",
+        description: err.message || "No se pudo guardar la conversión.",
+        variant: "destructive",
+      })
+    }
   }
 
   const handleSaveManualPurchase = () => {
@@ -3106,31 +3168,34 @@ export default function InstitutionalModule() {
     toast({ title: "Compra Manual Guardada" })
   }
 
-  const handleSaveInternalTransfer = () => {
-    if (!selectedProjectId) return
-    const subtotal = manualItems.reduce((acc, curr) => acc + curr.lineTotal, 0)
-    // Para traslados internos puede que no aplique el IVA extra, pero si quieren cargarlo como costo real del inventario, lo mantenemos sin IVA extra o lo incluimos. Lo dejaremos como costo directo.
-    // Usaremos el subtotal como costo final para simplificar (o si quieren 13%, se puede dejar, pero usualmente traslados son costo directo).
+  const handleSaveInternalTransfer = async () => {
+    if (!selectedProjectId || manualItems.length === 0) return
+    const subtotal = Number(manualItems.reduce((acc, curr) => acc + curr.lineTotal, 0).toFixed(2))
     const total = subtotal
 
-    addTransaction(db, {
-      invoiceNumber: `TRASLADO-${Date.now()}`,
-      numeroControl: '',
-      issueDate: new Date().toISOString(),
-      entityId: 'internal_transfer',
-      entityName: 'Traslado Tienda Matriz',
-      projectId: selectedProjectId,
-      type: 'purchase',
-      documentType: 'internal', // Marcador especial
-      items: manualItems,
-      subtotal,
-      taxAmount: 0, // Sin IVA extra contable
-      totalAmount: total,
-      costBasis: total,
-      gain: 0
-    })
-    setManualItems([])
-    toast({ title: "Traslado Interno Registrado", description: "Costo añadido al proyecto." })
+    try {
+      await addTransaction(db, {
+        invoiceNumber: `TRASLADO-${Date.now()}`,
+        numeroControl: '',
+        issueDate: new Date().toISOString(),
+        entityId: 'internal_transfer',
+        entityName: 'Traslado Tienda Matriz',
+        projectId: selectedProjectId,
+        type: 'purchase',
+        documentType: 'internal',
+        items: manualItems,
+        subtotal,
+        taxAmount: 0,
+        totalAmount: total,
+        costBasis: total,
+        gain: 0
+      })
+      setManualItems([])
+      setInternalOcSearch('')
+      toast({ title: "✅ Traslado Interno Guardado", description: "Los productos ya se sumaron a sus renglones en el proyecto." })
+    } catch (err: any) {
+      toast({ title: "Error al guardar traslado", description: err.message || "No se pudo guardar en Firestore.", variant: "destructive" })
+    }
   }
 
   const handleSaveRemission = () => {
@@ -5236,49 +5301,194 @@ export default function InstitutionalModule() {
               ) : purchaseMode === 'internal' ? (
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
                   <Card>
-                    <CardHeader>
-                      <CardTitle className="text-lg flex items-center gap-2"><Package className="h-5 w-5 text-primary"/> Traslado desde Tienda Matriz</CardTitle>
-                      <CardDescription>Añada productos que se tomaron del inventario de la tienda matriz sin necesidad de orden de compra o proveedor.</CardDescription>
+                    <CardHeader className="pb-3">
+                      <CardTitle className="text-lg flex items-center gap-2">
+                        <Package className="h-5 w-5 text-primary" /> Traslado desde Tienda Matriz
+                      </CardTitle>
+                      <CardDescription className="text-xs">
+                        Asigna directamente a qué <strong>Renglón de la Orden de Compra</strong> va cada producto de tienda matriz — <strong>no necesitas escribir códigos</strong>.
+                      </CardDescription>
                     </CardHeader>
                     <CardContent className="space-y-4">
-                       <div className="border p-4 rounded-lg bg-muted/20 space-y-3">
-                          <div className="grid grid-cols-2 gap-2">
-                             <Input placeholder="Código del producto" className="col-span-2" value={tempManualItem.code} onChange={e => {
-                               const code = e.target.value;
-                               const ep = currentProject?.expectedProducts.find(p => p.code === code);
-                               if (ep) {
-                                 setTempManualItem({...tempManualItem, code, description: ep.description, unitPrice: ep.unitPrice});
-                               } else {
-                                 setTempManualItem({...tempManualItem, code});
-                               }
-                             }} />
-                             <Input placeholder="Descripción del producto" className="col-span-2" value={tempManualItem.description} onChange={e => setTempManualItem({...tempManualItem, description: e.target.value})} />
-                             <Input type="number" placeholder="Cant." value={tempManualItem.quantity} onChange={e => setTempManualItem({...tempManualItem, quantity: Number(e.target.value)})} />
-                             <Input type="number" placeholder="Costo Unitario ($)" value={tempManualItem.unitPrice} onChange={e => setTempManualItem({...tempManualItem, unitPrice: Number(e.target.value)})} />
+                       <div className="border p-4 rounded-xl bg-muted/20 space-y-3">
+                          {/* Paso 1: Asignación directa al Renglón de la OC con buscador */}
+                          <div className="space-y-1.5">
+                            <Label className="text-xs font-bold text-primary flex items-center gap-1.5">
+                              <Link2 className="h-3.5 w-3.5" /> 1. ¿A qué Renglón de la Orden de Compra va?
+                            </Label>
+                            <Input
+                              placeholder="Buscar renglón por número o nombre (ej. 77, tornillo, puerta)..."
+                              value={internalOcSearch}
+                              onChange={e => setInternalOcSearch(e.target.value)}
+                              className="h-8 text-xs bg-background"
+                            />
+                            <select
+                              value={tempManualItem.matchedProductCode || ''}
+                              onChange={(e) => {
+                                const selectedCode = e.target.value;
+                                const ep = (currentProject?.expectedProducts || []).find(p => p.code === selectedCode);
+                                if (ep) {
+                                  setTempManualItem(prev => ({
+                                    ...prev,
+                                    matchedProductCode: ep.code,
+                                    description: prev.description.trim() ? prev.description : ep.description,
+                                    unitPrice: prev.unitPrice > 0 ? prev.unitPrice : (ep.unitPrice || 0),
+                                  }));
+                                } else {
+                                  setTempManualItem(prev => ({ ...prev, matchedProductCode: '' }));
+                                }
+                              }}
+                              className="w-full h-9 text-xs rounded-md border bg-background px-2.5 text-foreground font-medium"
+                            >
+                              <option value="">-- Seleccionar Renglón Oficial de la Licitación --</option>
+                              {(() => {
+                                const q = stripAccents(internalOcSearch);
+                                const list = (currentProject?.expectedProducts || []).filter(ep => {
+                                  if (!q) return true;
+                                  return (
+                                    stripAccents(ep.code).includes(q) ||
+                                    stripAccents(ep.description).includes(q)
+                                  );
+                                });
+                                return list.map(ep => (
+                                  <option key={ep.code} value={ep.code}>
+                                    {ep.parentCode
+                                      ? `↳ [Insumo ${ep.code}] ${ep.description.slice(0, 52)} (Req: ${ep.quantity})`
+                                      : `🌟 [Renglón ${ep.code}] ${ep.description.slice(0, 52)} (OC: ${ep.quantity})`}
+                                  </option>
+                                ));
+                              })()}
+                            </select>
+                            {tempManualItem.matchedProductCode && (
+                              <p className="text-[10px] text-emerald-600 dark:text-emerald-400 font-semibold flex items-center gap-1">
+                                <Check className="h-3 w-3" /> Vinculado directo al Renglón [{tempManualItem.matchedProductCode}] (se sumará automáticamente en Cumplimiento).
+                              </p>
+                            )}
                           </div>
-                          <Button variant="outline" size="sm" className="w-full" onClick={handleAddManualItem}>Añadir al Traslado</Button>
+
+                          {/* Paso 2: Concepto / Descripción y Código interno opcional */}
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
+                             <div className="sm:col-span-2 space-y-1">
+                               <Label className="text-[11px] font-semibold">2. Producto / Concepto de Tienda Matriz</Label>
+                               <Input
+                                 placeholder="Descripción de lo que sale de tienda matriz..."
+                                 className="h-9 text-xs bg-background"
+                                 value={tempManualItem.description}
+                                 onChange={e => setTempManualItem({...tempManualItem, description: e.target.value})}
+                               />
+                             </div>
+                             <div className="space-y-1">
+                               <Label className="text-[11px] text-muted-foreground">Cód. Tienda (Opcional)</Label>
+                               <Input
+                                 placeholder="Opcional"
+                                 className="h-9 text-xs font-mono bg-background"
+                                 value={tempManualItem.code || ''}
+                                 onChange={e => setTempManualItem({...tempManualItem, code: e.target.value})}
+                               />
+                             </div>
+                          </div>
+
+                          {/* Paso 3: Cantidad + Conversión rápida + Costo */}
+                          <div className="grid grid-cols-2 gap-2">
+                             <div className="space-y-1">
+                               <div className="flex items-center justify-between">
+                                 <Label className="text-[11px] font-semibold">3. Cantidad (Unidades)</Label>
+                                 <div className="flex items-center gap-1">
+                                   <button
+                                     type="button"
+                                     onClick={() => setTempManualItem(prev => ({ ...prev, quantity: (Number(prev.quantity) || 1) * 12 }))}
+                                     className="text-[9px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-600 hover:bg-amber-500 hover:text-white font-bold"
+                                     title="Multiplicar por 12 (Docenas)"
+                                   >
+                                     ×12
+                                   </button>
+                                   <button
+                                     type="button"
+                                     onClick={() => setTempManualItem(prev => ({ ...prev, quantity: (Number(prev.quantity) || 1) * 100 }))}
+                                     className="text-[9px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-600 hover:bg-amber-500 hover:text-white font-bold"
+                                     title="Multiplicar por 100 (Cientos)"
+                                   >
+                                     ×100
+                                   </button>
+                                 </div>
+                               </div>
+                               <Input
+                                 type="number"
+                                 step="any"
+                                 placeholder="Cant."
+                                 className="h-9 text-xs font-bold bg-background"
+                                 value={tempManualItem.quantity}
+                                 onChange={e => setTempManualItem({...tempManualItem, quantity: Number(e.target.value)})}
+                               />
+                             </div>
+                             <div className="space-y-1">
+                               <Label className="text-[11px] font-semibold">Costo Unitario ($)</Label>
+                               <Input
+                                 type="number"
+                                 step="any"
+                                 placeholder="Costo Unitario ($)"
+                                 className="h-9 text-xs bg-background"
+                                 value={tempManualItem.unitPrice}
+                                 onChange={e => setTempManualItem({...tempManualItem, unitPrice: Number(e.target.value)})}
+                               />
+                             </div>
+                          </div>
+
+                          <Button variant="outline" size="sm" className="w-full h-9 text-xs font-bold gap-1.5" onClick={handleAddManualItem}>
+                            <Plus className="h-3.5 w-3.5" /> Añadir al Traslado
+                          </Button>
                        </div>
-                       <Button className="w-full bg-primary" onClick={handleSaveInternalTransfer} disabled={manualItems.length === 0}>Confirmar Ingreso al Proyecto</Button>
+                       <Button className="w-full h-10 bg-primary font-bold" onClick={handleSaveInternalTransfer} disabled={manualItems.length === 0}>
+                         Confirmar Ingreso al Proyecto ({manualItems.length} ítem{manualItems.length === 1 ? '' : 's'})
+                       </Button>
                     </CardContent>
                   </Card>
                   <Card>
-                    <CardHeader><CardTitle className="text-lg">Resumen del Traslado</CardTitle></CardHeader>
+                    <CardHeader className="pb-3">
+                      <CardTitle className="text-lg flex items-center justify-between">
+                        <span>Resumen del Traslado</span>
+                        <Badge variant="secondary" className="font-mono text-xs">
+                          Total: ${manualItems.reduce((acc, it) => acc + it.lineTotal, 0).toFixed(2)}
+                        </Badge>
+                      </CardTitle>
+                    </CardHeader>
                     <CardContent>
-                       <ScrollArea className="h-[250px] border rounded-lg p-2">
-                          {manualItems.map((it, idx) => (
-                            <div key={idx} className="flex justify-between items-center p-2 border-b text-[10px] group">
-                               <div className="flex-1">
-                                 <span>{it.code ? `[${it.code}] ` : ''}{it.description} (x{it.quantity})</span>
+                       <ScrollArea className="h-[320px] border rounded-lg p-2">
+                          {manualItems.length === 0 ? (
+                            <div className="h-full flex items-center justify-center text-xs text-muted-foreground italic py-20 text-center">
+                              Selecciona el renglón a la izquierda y añade los productos que salen de Tienda Matriz.
+                            </div>
+                          ) : manualItems.map((it, idx) => (
+                            <div key={idx} className="flex justify-between items-center p-2.5 border-b text-xs gap-2">
+                               <div className="flex-1 min-w-0 space-y-0.5">
+                                 <div className="flex items-center gap-1.5 flex-wrap">
+                                   {it.matchedProductCode && (
+                                     <Badge className="bg-emerald-600 text-white text-[9px] py-0 px-1.5 font-mono">
+                                       → Renglón {it.matchedProductCode}
+                                     </Badge>
+                                   )}
+                                   {it.code && (
+                                     <Badge variant="outline" className="text-[9px] py-0 px-1 font-mono">
+                                       Cód: {it.code}
+                                     </Badge>
+                                   )}
+                                 </div>
+                                 <p className="font-medium text-foreground truncate">{it.description}</p>
+                                 <p className="text-[10px] text-muted-foreground font-mono">
+                                   {it.quantity} u × ${it.unitPrice.toFixed(it.unitPrice < 0.1 ? 4 : 2)}
+                                 </p>
                                </div>
-                               <div className="flex items-center gap-2">
-                                 <span className="font-bold">${it.lineTotal.toFixed(2)}</span>
-                                 <Button 
-                                   variant="ghost" 
-                                   size="icon" 
-                                   className="h-5 w-5 text-destructive opacity-0 group-hover:opacity-100 transition-opacity" 
+                               <div className="flex items-center gap-2 shrink-0">
+                                 <span className="font-mono font-bold">${it.lineTotal.toFixed(2)}</span>
+                                 <Button
+                                   type="button"
+                                   variant="outline"
+                                   size="icon"
+                                   className="h-7 w-7 bg-rose-600/15 border-rose-500/40 text-rose-500 hover:bg-rose-600 hover:text-white"
                                    onClick={() => setManualItems(manualItems.filter((_, i) => i !== idx))}
+                                   title="Quitar ítem"
                                  >
-                                   <Trash2 className="h-3 w-3" />
+                                   <Trash2 className="h-3.5 w-3.5" />
                                  </Button>
                                </div>
                             </div>
@@ -5696,6 +5906,25 @@ export default function InstitutionalModule() {
                                             <div>
                                               <span>{row.assembledKits}</span>
                                               <span className="block text-[8px] text-muted-foreground font-normal">kits listos</span>
+                                            </div>
+                                          ) : row.costItemsCount > 0 ? (
+                                            <div className="flex flex-col items-end gap-0.5">
+                                              <button
+                                                type="button"
+                                                onClick={() => setViewingProductDetail({
+                                                  code: row.ep.code,
+                                                  description: row.ep.description,
+                                                  expectedQty: row.ep.quantity,
+                                                  expectedPrice: row.ep.unitPrice
+                                                })}
+                                                className="hover:underline cursor-pointer text-right"
+                                                title="Haz clic para convertir unidades (cientos ×100, docenas ×12, cajas o cantidad manual)"
+                                              >
+                                                <span>{row.costQty}</span>
+                                                <span className="block text-[9px] font-sans font-semibold text-amber-500 hover:text-amber-400">
+                                                  ⇄ Convertir
+                                                </span>
+                                              </button>
                                             </div>
                                           ) : (
                                             row.costQty
@@ -6789,26 +7018,28 @@ export default function InstitutionalModule() {
                     {(() => {
                       const projectTxs = transactions.filter(t => t.projectId === currentProject.id && !t.isVoided);
                       const matchingEvents = projectTxs.flatMap(tx => {
-                        const matchingItems = (tx.items || []).filter(i => {
-                          if (!i) return false;
-                          const match = getMatchingExpectedProduct(i, currentProject.expectedProducts);
-                          return match && (match.code === viewingProductDetail.code || match.description === viewingProductDetail.description);
-                        });
-
-                        return matchingItems.map(item => ({
-                          tx,
-                          txId: tx.id,
-                          date: tx.issueDate,
-                          docNum: tx.invoiceNumber || 'S/N',
-                          entityName: tx.entityName || '',
-                          itemCode: item.code || '',
-                          itemDescription: item.description || '',
-                          docType: tx.documentType,
-                          type: tx.type,
-                          quantity: item.quantity,
-                          unitPrice: item.unitPrice,
-                          lineTotal: item.lineTotal || (item.quantity * item.unitPrice)
-                        }));
+                        return (tx.items || [])
+                          .map((item, itemIndex) => ({ item, itemIndex }))
+                          .filter(({ item }) => {
+                            if (!item) return false;
+                            const match = getMatchingExpectedProduct(item, currentProject.expectedProducts);
+                            return match && (match.code === viewingProductDetail.code || match.description === viewingProductDetail.description);
+                          })
+                          .map(({ item, itemIndex }) => ({
+                            tx,
+                            txId: tx.id,
+                            itemIndex,
+                            date: tx.issueDate,
+                            docNum: tx.invoiceNumber || 'S/N',
+                            entityName: tx.entityName || '',
+                            itemCode: item.code || '',
+                            itemDescription: item.description || '',
+                            docType: tx.documentType,
+                            type: tx.type,
+                            quantity: item.quantity,
+                            unitPrice: item.unitPrice,
+                            lineTotal: item.lineTotal || (item.quantity * item.unitPrice)
+                          }));
                       });
 
                       if (matchingEvents.length === 0) {
@@ -6821,41 +7052,118 @@ export default function InstitutionalModule() {
                         );
                       }
 
-                      return matchingEvents.map((evt, idx) => (
-                        <TableRow key={idx}>
-                          <TableCell className="text-muted-foreground whitespace-nowrap">{new Date(evt.date).toLocaleDateString()}</TableCell>
-                          <TableCell className="font-mono font-bold text-foreground text-[10px]">
-                            <div>{evt.docNum}</div>
-                            {evt.entityName && <div className="text-[9px] text-muted-foreground font-sans font-normal truncate max-w-[120px]">{evt.entityName}</div>}
-                          </TableCell>
-                          <TableCell className="text-xs font-medium text-foreground max-w-[230px]">
-                            <div className="truncate" title={evt.itemDescription}>{evt.itemDescription}</div>
-                            {evt.itemCode && <div className="text-[9px] font-mono text-muted-foreground">Cód: {evt.itemCode}</div>}
-                          </TableCell>
-                          <TableCell className="text-center">
-                            {evt.type === 'remission' && <Badge className="bg-blue-500 text-[9px]">Remisión</Badge>}
-                            {evt.type === 'sale' && <Badge className="bg-green-600 text-[9px]">{evt.docType === '03' ? 'CCF Venta' : 'FAC Venta'}</Badge>}
-                            {evt.type === 'purchase' && <Badge variant="outline" className="text-[9px] border-blue-500/40 text-blue-500">Unificado Compra</Badge>}
-                          </TableCell>
-                          <TableCell className="text-right font-bold">{evt.quantity}</TableCell>
-                          <TableCell className="text-right text-muted-foreground">${evt.unitPrice.toFixed(2)}</TableCell>
-                          <TableCell className="text-right font-bold text-foreground">${evt.lineTotal.toFixed(2)}</TableCell>
-                          <TableCell className="text-center">
-                            <Button
-                              type="button"
-                              variant="outline"
-                              size="sm"
-                              className="h-7 px-2 text-[10px] gap-1 font-bold"
-                              onClick={() => {
-                                setViewingProductDetail(null)
-                                setEditingTransaction(evt.tx)
-                              }}
-                            >
-                              <Pencil className="h-3 w-3" /> Editar
-                            </Button>
-                          </TableCell>
-                        </TableRow>
-                      ));
+                      return matchingEvents.map((evt, idx) => {
+                        const rowKey = `${evt.txId}:${evt.itemIndex}`;
+                        const customVal = detailConvertInputs[rowKey] ?? '';
+                        return (
+                          <React.Fragment key={rowKey || idx}>
+                            <TableRow>
+                              <TableCell className="text-muted-foreground whitespace-nowrap">{new Date(evt.date).toLocaleDateString()}</TableCell>
+                              <TableCell className="font-mono font-bold text-foreground text-[10px]">
+                                <div>{evt.docNum}</div>
+                                {evt.entityName && <div className="text-[9px] text-muted-foreground font-sans font-normal truncate max-w-[120px]">{evt.entityName}</div>}
+                              </TableCell>
+                              <TableCell className="text-xs font-medium text-foreground max-w-[230px]">
+                                <div className="truncate" title={evt.itemDescription}>{evt.itemDescription}</div>
+                                {evt.itemCode && <div className="text-[9px] font-mono text-muted-foreground">Cód: {evt.itemCode}</div>}
+                              </TableCell>
+                              <TableCell className="text-center">
+                                {evt.type === 'remission' && <Badge className="bg-blue-500 text-[9px]">Remisión</Badge>}
+                                {evt.type === 'sale' && <Badge className="bg-green-600 text-[9px]">{evt.docType === '03' ? 'CCF Venta' : 'FAC Venta'}</Badge>}
+                                {evt.type === 'purchase' && <Badge variant="outline" className="text-[9px] border-blue-500/40 text-blue-500">Compra</Badge>}
+                              </TableCell>
+                              <TableCell className="text-right font-bold font-mono text-primary">{evt.quantity}</TableCell>
+                              <TableCell className="text-right text-muted-foreground font-mono">
+                                ${evt.unitPrice.toFixed(evt.unitPrice < 0.1 ? 4 : 2)}
+                              </TableCell>
+                              <TableCell className="text-right font-bold text-foreground font-mono">${evt.lineTotal.toFixed(2)}</TableCell>
+                              <TableCell className="text-center">
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="sm"
+                                  className="h-7 px-2 text-[10px] gap-1 font-bold"
+                                  onClick={() => {
+                                    setViewingProductDetail(null)
+                                    setEditingTransaction(evt.tx)
+                                  }}
+                                >
+                                  <Pencil className="h-3 w-3" /> Factura
+                                </Button>
+                              </TableCell>
+                            </TableRow>
+                            {evt.type === 'purchase' && (
+                              <TableRow className="bg-amber-500/5 border-b">
+                                <TableCell colSpan={8} className="py-2 px-3">
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <span className="text-[10px] font-bold text-amber-600 dark:text-amber-400">
+                                      ⇄ Conversión rápida (mantiene total ${evt.lineTotal.toFixed(2)} exacto):
+                                    </span>
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <Button
+                                        type="button"
+                                        size="sm"
+                                        variant="outline"
+                                        className="h-6 px-2 text-[10px] font-bold border-amber-500/40 text-amber-600 hover:bg-amber-500 hover:text-white"
+                                        onClick={() => handleQuickConvertPurchaseItem(evt.tx, evt.itemIndex, 'multiply', 12)}
+                                        title={`Multiplicar ${evt.quantity} × 12 = ${evt.quantity * 12} u`}
+                                      >
+                                        ×12 (Docena)
+                                      </Button>
+                                      <Button
+                                        type="button"
+                                        size="sm"
+                                        variant="outline"
+                                        className="h-6 px-2 text-[10px] font-bold border-amber-500/40 text-amber-600 hover:bg-amber-500 hover:text-white"
+                                        onClick={() => handleQuickConvertPurchaseItem(evt.tx, evt.itemIndex, 'multiply', 100)}
+                                        title={`Multiplicar ${evt.quantity} × 100 = ${evt.quantity * 100} u`}
+                                      >
+                                        ×100 (Ciento)
+                                      </Button>
+                                      <Button
+                                        type="button"
+                                        size="sm"
+                                        variant="outline"
+                                        className="h-6 px-2 text-[10px] font-bold border-amber-500/40 text-amber-600 hover:bg-amber-500 hover:text-white"
+                                        onClick={() => handleQuickConvertPurchaseItem(evt.tx, evt.itemIndex, 'multiply', 1000)}
+                                        title={`Multiplicar ${evt.quantity} × 1000 = ${evt.quantity * 1000} u`}
+                                      >
+                                        ×1000 (Millar)
+                                      </Button>
+                                      <div className="flex items-center gap-1 pl-1 border-l border-border">
+                                        <Input
+                                          type="number"
+                                          step="any"
+                                          placeholder={`Ej: ${viewingProductDetail.expectedQty}`}
+                                          value={customVal}
+                                          onChange={(e) => setDetailConvertInputs(prev => ({ ...prev, [rowKey]: e.target.value }))}
+                                          className="h-6 w-20 text-[10px] px-1.5 bg-background font-mono"
+                                        />
+                                        <Button
+                                          type="button"
+                                          size="sm"
+                                          disabled={!Number(customVal) || Number(customVal) <= 0}
+                                          className="h-6 px-2 text-[10px] font-bold bg-emerald-600 hover:bg-emerald-700 text-white"
+                                          onClick={() => {
+                                            const n = Number(customVal);
+                                            if (n > 0) {
+                                              handleQuickConvertPurchaseItem(evt.tx, evt.itemIndex, 'set', n);
+                                              setDetailConvertInputs(prev => ({ ...prev, [rowKey]: '' }));
+                                            }
+                                          }}
+                                          title="Establecer esta cantidad exacta de unidades manteniendo el monto total intacto"
+                                        >
+                                          Fijar Unid.
+                                        </Button>
+                                      </div>
+                                    </div>
+                                  </div>
+                                </TableCell>
+                              </TableRow>
+                            )}
+                          </React.Fragment>
+                        );
+                      });
                     })()}
                   </TableBody>
                 </Table>
