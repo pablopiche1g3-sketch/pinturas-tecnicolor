@@ -65,6 +65,21 @@ export interface InventoryItem {
   dateAdded: string;
 }
 
+export interface CatalogProduct {
+  id: string;
+  code: string;
+  description: string;
+  category?: string;
+  unit: string;
+  costoLista: number;           // Costo Lista con IVA incluido
+  precioPublico: number;        // Precio de venta al público (con IVA)
+  isTightMargin?: boolean;      // Marcado explícitamente como producto de margen ajustado (exento de reglas estándar)
+  manualMarginPct?: number | null; // % de margen manual preferido para este producto (opcional)
+  notes?: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
 export interface ProjectChatAction {
   id: string;
   type: 'update_invoice_item' | 'bulk_update_invoices' | 'update_expected_product' | 'link_kit_components';
@@ -185,6 +200,7 @@ interface LedgerState {
   projects: Project[];
   transactions: Transaction[];
   inventory: InventoryItem[];
+  catalogProducts: CatalogProduct[];
   reminders: Reminder[];
   notes: Note[];
   loading: boolean;
@@ -205,6 +221,10 @@ interface LedgerActions {
   addToInventory: (db: Firestore, items: Omit<InventoryItem, 'id' | 'dateAdded'>[]) => void;
   removeFromInventory: (db: Firestore, id: string) => void;
   updateInventoryQuantity: (db: Firestore, id: string, newQuantity: number) => void;
+  addCatalogProduct: (db: Firestore, product: Omit<CatalogProduct, 'id' | 'createdAt'>) => Promise<string>;
+  addCatalogProductsBatch: (db: Firestore, products: Omit<CatalogProduct, 'id' | 'createdAt'>[]) => Promise<number>;
+  updateCatalogProduct: (db: Firestore, id: string, updates: Partial<CatalogProduct>) => Promise<void>;
+  deleteCatalogProduct: (db: Firestore, id: string) => Promise<void>;
   addDocumentToProject: (db: Firestore, projectId: string, document: Omit<ProjectDocument, 'id' | 'createdAt'>) => void;
   deleteDocumentFromProject: (db: Firestore, projectId: string, documentId: string) => void;
   addReminder: (db: Firestore, reminder: Omit<Reminder, 'id' | 'createdAt' | 'isCompleted'>) => void;
@@ -219,6 +239,7 @@ export const useLedgerStore = create<LedgerState & LedgerActions>((set, get) => 
   projects: [],
   transactions: [],
   inventory: [],
+  catalogProducts: [],
   reminders: [],
   notes: [],
   loading: true,
@@ -244,6 +265,12 @@ export const useLedgerStore = create<LedgerState & LedgerActions>((set, get) => 
       set({ inventory, loading: false });
     });
 
+    const unsubCatalog = onSnapshot(collection(db, 'catalogProducts'), (snapshot) => {
+      const catalogProducts = snapshot.docs.map(doc => ({ ...doc.data(), id: doc.id } as CatalogProduct));
+      catalogProducts.sort((a, b) => (a.description || '').localeCompare(b.description || ''));
+      set({ catalogProducts });
+    });
+
     const unsubReminders = onSnapshot(collection(db, 'reminders'), (snapshot) => {
       const reminders = snapshot.docs.map(doc => ({ ...doc.data(), id: doc.id } as Reminder));
       set({ reminders });
@@ -261,6 +288,7 @@ export const useLedgerStore = create<LedgerState & LedgerActions>((set, get) => 
       unsubProjects();
       unsubTransactions();
       unsubInventory();
+      unsubCatalog();
       unsubReminders();
       unsubNotes();
     };
@@ -405,6 +433,50 @@ export const useLedgerStore = create<LedgerState & LedgerActions>((set, get) => 
     } else {
       updateDoc(doc(db, 'inventory', id), { quantity: newQuantity });
     }
+  },
+
+  addCatalogProduct: async (db, product) => {
+    const clean = sanitizeForFirestore({
+      ...product,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+    const docRef = await addDoc(collection(db, 'catalogProducts'), clean);
+    return docRef.id;
+  },
+
+  addCatalogProductsBatch: async (db, products) => {
+    let added = 0;
+    const now = new Date().toISOString();
+    for (const prod of products) {
+      const clean = sanitizeForFirestore({
+        ...prod,
+        createdAt: now,
+        updatedAt: now,
+      });
+      await addDoc(collection(db, 'catalogProducts'), clean);
+      added++;
+    }
+    return added;
+  },
+
+  updateCatalogProduct: async (db, id, updates) => {
+    const { id: _ignored, ...rest } = updates as any;
+    const cleanUpdates = sanitizeForFirestore({
+      ...rest,
+      updatedAt: new Date().toISOString(),
+    });
+    set((state) => ({
+      catalogProducts: state.catalogProducts.map((p) => (p.id === id ? { ...p, ...cleanUpdates, id } : p)),
+    }));
+    await updateDoc(doc(db, 'catalogProducts', id), cleanUpdates);
+  },
+
+  deleteCatalogProduct: async (db, id) => {
+    set((state) => ({
+      catalogProducts: state.catalogProducts.filter((p) => p.id !== id),
+    }));
+    await deleteDoc(doc(db, 'catalogProducts', id));
   },
 
   addDocumentToProject: (db, projectId, document) => {

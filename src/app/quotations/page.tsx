@@ -10,25 +10,27 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Switch } from "@/components/ui/switch"
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import {
   Dialog,
   DialogContent,
   DialogHeader,
   DialogTitle,
+  DialogDescription,
   DialogFooter,
 } from "@/components/ui/dialog"
 import { ScrollArea } from "@/components/ui/scroll-area"
-import { 
-  Plus, 
-  Trash2, 
-  Printer, 
-  Save, 
-  RotateCcw, 
-  Calculator, 
-  TrendingUp, 
-  DollarSign, 
-  Percent, 
+import {
+  Plus,
+  Trash2,
+  Printer,
+  Save,
+  RotateCcw,
+  Calculator,
+  TrendingUp,
+  DollarSign,
+  Percent,
   FileSpreadsheet,
   Building2,
   User,
@@ -43,27 +45,45 @@ import {
   Search,
   Loader2,
   FileText,
-  Sliders,
   Package,
   Clock,
-  MapPin
+  MapPin,
+  ShieldAlert,
+  ShieldCheck,
+  Pencil,
+  Settings2,
+  BookmarkPlus,
+  RefreshCw,
+  AlertTriangle,
+  Wand2,
+  SlidersHorizontal,
 } from "lucide-react"
+import { cn } from "@/lib/utils"
 import { useToast } from "@/hooks/use-toast"
-import { useLedgerStore, type ProjectProduct } from "@/lib/store"
+import { useLedgerStore, type ProjectProduct, type CatalogProduct } from "@/lib/store"
 import { useFirestore } from "@/firebase"
 import { aiTenderParser } from "@/ai/flows/ai-tender-parser"
-import { jsPDF } from "jspdf"
+import {
+  generateFormalQuotationPDF,
+  numberToSpanishDollars,
+  DEFAULT_COMPANY_PDF_PROFILE,
+  type CompanyPdfProfile,
+} from "@/lib/quotation-pdf"
 
 export interface QuotationItem {
   id: string
-  code: string             // Código o Renglón (ej. Renglón 1, PT-01)
+  code: string
   description: string
-  unit: string             // Unidad de medida (Cubeta 5 Gal, Galón, Kit, Unidad)
-  costoLista: number       // Costo Lista con IVA
-  precioPublico: number    // Precio de venta al público
-  isSpecialQuote: boolean  // Cotización especial con fábrica (12% desc por defecto)
-  divisor: number          // Divisor seleccionado para cálculo del precio
-  quantity: number         // Cantidad de unidades
+  unit: string
+  costoLista: number
+  precioPublico: number
+  isSpecialQuote: boolean
+  divisor: number
+  pricingMode: "auto" | "manual"
+  manualMarginPct: number
+  isTightMarginOverride?: boolean
+  quantity: number
+  catalogProductId?: string
 }
 
 export interface SavedQuotation {
@@ -78,8 +98,12 @@ export interface SavedQuotation {
   paymentTerms?: string
   notes?: string
   factoryDiscountPct: number
+  autoNormalMarginPct?: number
+  autoSpecialMarginPct?: number
+  tightMarginThresholdPct?: number
+  protectTightMargin?: boolean
   applyRetention1Pct: boolean
-  status: 'Borrador' | 'Enviada' | 'Aprobada' | 'Rechazada'
+  status: "Borrador" | "Enviada" | "Aprobada" | "Rechazada"
   items: QuotationItem[]
   totals: {
     totalCotizado: number
@@ -91,23 +115,6 @@ export interface SavedQuotation {
   convertedProjectId?: string
 }
 
-const DIVISORES_NORMALES = [
-  { value: 0.80, label: "÷ 0.80 (20% Margen Bruto)", margin: "20%" },
-  { value: 0.79, label: "÷ 0.79 (21% Margen Bruto) [Default]", margin: "21%" },
-  { value: 0.78, label: "÷ 0.78 (22% Margen Bruto)", margin: "22%" },
-  { value: 0.75, label: "÷ 0.75 (25% Margen Bruto)", margin: "25%" },
-  { value: 0.70, label: "÷ 0.70 (30% Margen Bruto)", margin: "30%" },
-]
-
-const DIVISORES_ESPECIALES = [
-  { value: 0.90, label: "÷ 0.90 (10% Margen)", margin: "10%" },
-  { value: 0.85, label: "÷ 0.85 (15% Margen) [Default]", margin: "15%" },
-  { value: 0.80, label: "÷ 0.80 (20% Margen)", margin: "20%" },
-  { value: 0.75, label: "÷ 0.75 (25% Margen)", margin: "25%" },
-  { value: 0.70, label: "÷ 0.70 (30% Margen)", margin: "30%" },
-  { value: 0.65, label: "÷ 0.65 (35% Margen)", margin: "35%" },
-]
-
 const UNIDADES_COMUNES = [
   "Cubeta 5 Gal",
   "Galón",
@@ -116,123 +123,153 @@ const UNIDADES_COMUNES = [
   "Litro",
   "Caneca",
   "Unidad",
+  "Par",
   "Pliego",
-  "Rollo"
+  "Rollo",
+  "Caja",
+  "Bolsa",
 ]
+
+const CATEGORIAS_COMUNES = [
+  "Látex / Arquitectónica",
+  "Epóxica / Industrial",
+  "Esmalte / Anticorrosivo",
+  "Sellador / Primer",
+  "Impermeabilizante",
+  "Barniz / Madera",
+  "Solventes / Thinners",
+  "Herramientas / Brochas",
+  "Ferretería / Seguridad",
+  "Otros",
+]
+
+const COMPANY_PROFILE_STORAGE_KEY = "tecnicolor_pdf_company_profile_v1"
+
+const clampMargin = (pct: number) => Math.max(0, Math.min(95, Number.isFinite(pct) ? pct : 0))
+const marginToDivisor = (pct: number) => Number((1 - clampMargin(pct) / 100).toFixed(4))
+const divisorToMargin = (div: number) => {
+  const safeDiv = div > 0.05 && div <= 1 ? div : 0.79
+  return Number(((1 - safeDiv) * 100).toFixed(2))
+}
 
 export default function QuotationsPage() {
   const { toast } = useToast()
   const router = useRouter()
   const db = useFirestore()
-  const { entities, projects, inventory, addEntity, addProject } = useLedgerStore()
+  const {
+    entities,
+    projects,
+    inventory,
+    catalogProducts,
+    addEntity,
+    addProject,
+    addCatalogProduct,
+    addCatalogProductsBatch,
+    updateCatalogProduct,
+    deleteCatalogProduct,
+  } = useLedgerStore()
+
+  // Pestaña activa principal
+  const [activeTab, setActiveTab] = React.useState<"builder" | "catalog" | "history">("builder")
 
   // Encabezado de la cotización
-  const [institution, setInstitution] = React.useState("MINISTERIO DE SALUD / HOSPITAL NACIONAL")
-  const [contactName, setContactName] = React.useState("Lic. Roberto Morales (Adquisiciones)")
-  const [referenceProcess, setReferenceProcess] = React.useState("LG-2026 / Solicitud de Cotización")
+  const [institution, setInstitution] = React.useState("")
+  const [contactName, setContactName] = React.useState("")
+  const [referenceProcess, setReferenceProcess] = React.useState("")
   const [quoteNumber, setQuoteNumber] = React.useState(`COT-${new Date().getFullYear()}-101`)
   const [quoteDate, setQuoteDate] = React.useState(new Date().toISOString().split("T")[0])
   const [validityDays, setValidityDays] = React.useState("30 días calendario")
   const [deliveryTime, setDeliveryTime] = React.useState("Inmediato / 5 días hábiles")
   const [paymentTerms, setPaymentTerms] = React.useState("Crédito 30 días / Quedan Institucional")
-  const [quoteStatus, setQuoteStatus] = React.useState<'Borrador' | 'Enviada' | 'Aprobada' | 'Rechazada'>('Borrador')
-  const [notes, setNotes] = React.useState("Precios incluyen IVA (13%). Entrega en bodega institucional sin costo adicional.")
+  const [quoteStatus, setQuoteStatus] = React.useState<"Borrador" | "Enviada" | "Aprobada" | "Rechazada">("Borrador")
+  const [notes, setNotes] = React.useState(
+    "Garantía de fábrica de 12 meses. Entrega en bodega institucional sin costo adicional dentro del área metropolitana."
+  )
 
-  // Parámetros financieros globales de cotización
-  const [factoryDiscountPct, setFactoryDiscountPct] = React.useState<number>(12) // 12% descuento especial de fábrica por defecto
+  // Reglas globales de cotización (Automático + Protección Margen Ajustado)
+  const [factoryDiscountPct, setFactoryDiscountPct] = React.useState<number>(12)
+  const [autoNormalMarginPct, setAutoNormalMarginPct] = React.useState<number>(21) // equiv. ÷ 0.79
+  const [autoSpecialMarginPct, setAutoSpecialMarginPct] = React.useState<number>(15) // equiv. ÷ 0.85
+  const [tightMarginThresholdPct, setTightMarginThresholdPct] = React.useState<number>(18)
+  const [protectTightMargin, setProtectTightMargin] = React.useState<boolean>(true)
   const [applyRetention1Pct, setApplyRetention1Pct] = React.useState<boolean>(false)
 
-  // Modales y carga IA / Excel
-  const [isHistoryOpen, setIsHistoryOpen] = React.useState(false)
-  const [isCatalogOpen, setIsCatalogOpen] = React.useState(false)
+  // Perfil de empresa para encabezado formal del PDF
+  const [companyProfile, setCompanyProfile] = React.useState<CompanyPdfProfile>(DEFAULT_COMPANY_PDF_PROFILE)
+  const [isCompanyProfileOpen, setIsCompanyProfileOpen] = React.useState(false)
+
+  // Historial y búsquedas
   const [savedQuotes, setSavedQuotes] = React.useState<SavedQuotation[]>([])
   const [historySearch, setHistorySearch] = React.useState("")
+  const [historyStatusFilter, setHistoryStatusFilter] = React.useState<string>("all")
+
+  // Buscador rápido de catálogo dentro del Cotizador
+  const [quickAddQuery, setQuickAddQuery] = React.useState("")
+  const [isQuickAddFocused, setIsQuickAddFocused] = React.useState(false)
+
+  // Gestor de Listado de Productos (Catálogo)
   const [catalogSearch, setCatalogSearch] = React.useState("")
+  const [catalogCategoryFilter, setCatalogCategoryFilter] = React.useState<string>("all")
+  const [catalogOnlyTightFilter, setCatalogOnlyTightFilter] = React.useState<boolean>(false)
+  const [isProductModalOpen, setIsProductModalOpen] = React.useState(false)
+  const [editingCatalogProduct, setEditingCatalogProduct] = React.useState<CatalogProduct | null>(null)
+  const [productForm, setProductForm] = React.useState({
+    code: "",
+    description: "",
+    category: "Látex / Arquitectónica",
+    unit: "Galón",
+    costoLista: 0,
+    precioPublico: 0,
+    isTightMargin: false,
+    manualMarginPct: "" as string,
+    notes: "",
+  })
+  const [isSavingProduct, setIsSavingProduct] = React.useState(false)
+  const [isSyncingCatalog, setIsSyncingCatalog] = React.useState(false)
+
+  // Estados de importación IA / Excel y conversión a proyecto
   const [isImportingAI, setIsImportingAI] = React.useState(false)
   const [isConvertingToProject, setIsConvertingToProject] = React.useState(false)
 
   const aiFileInputRef = React.useRef<HTMLInputElement>(null)
   const excelFileInputRef = React.useRef<HTMLInputElement>(null)
+  const catalogExcelInputRef = React.useRef<HTMLInputElement>(null)
 
-  // Lista de productos en la cotización
+  // Líneas de la cotización activa
   const [items, setItems] = React.useState<QuotationItem[]>([
     {
       id: "item-1",
       code: "Renglón 1",
-      description: "PINTURA LATEX ARQUITECTONICA BLANCO MATE (CUBETA 5 GL)",
+      description: "PINTURA LÁTEX ARQUITECTÓNICA BLANCO MATE (CUBETA 5 GL)",
       unit: "Cubeta 5 Gal",
-      costoLista: 129.50,
-      precioPublico: 185.00,
+      costoLista: 129.5,
+      precioPublico: 185.0,
       isSpecialQuote: false,
       divisor: 0.79,
-      quantity: 10
+      pricingMode: "auto",
+      manualMarginPct: 21,
+      isTightMarginOverride: false,
+      quantity: 10,
     },
     {
       id: "item-2",
       code: "Renglón 2",
       description: "PINTURA EPÓXICA ALTO RENDIMIENTO GRIS PERLA (KIT 2 GL)",
       unit: "Kit",
-      costoLista: 129.50,
-      precioPublico: 185.00,
+      costoLista: 129.5,
+      precioPublico: 185.0,
       isSpecialQuote: true,
       divisor: 0.85,
-      quantity: 25
-    }
+      pricingMode: "auto",
+      manualMarginPct: 15,
+      isTightMarginOverride: false,
+      quantity: 25,
+    },
   ])
 
-  const customers = React.useMemo(() => entities.filter(e => e.type === 'customer'), [entities])
+  const customers = React.useMemo(() => entities.filter((e) => e.type === "customer"), [entities])
 
-  // Catálogo unificado de productos de proyectos previos, inventario y cotizaciones guardadas
-  const productCatalog = React.useMemo(() => {
-    const map = new Map<string, { code: string; description: string; unit: string; suggestedPrice: number; source: string }>()
-
-    inventory.forEach(inv => {
-      const key = (inv.description || '').trim().toUpperCase()
-      if (key && !map.has(key)) {
-        map.set(key, {
-          code: inv.code || 'INV',
-          description: inv.description.trim(),
-          unit: 'Unidad',
-          suggestedPrice: Number(inv.unitPrice) || 0,
-          source: 'Inventario Global'
-        })
-      }
-    })
-
-    projects.forEach(proj => {
-      (proj.expectedProducts || []).forEach(ep => {
-        const key = (ep.description || '').trim().toUpperCase()
-        if (key && !map.has(key)) {
-          map.set(key, {
-            code: ep.code || 'Renglón',
-            description: ep.description.trim(),
-            unit: ep.unit || 'Unidad',
-            suggestedPrice: Number(ep.unitPrice) || 0,
-            source: `Proyecto: ${proj.name}`
-          })
-        }
-      })
-    })
-
-    savedQuotes.forEach(sq => {
-      (sq.items || []).forEach(it => {
-        const key = (it.description || '').trim().toUpperCase()
-        if (key && !map.has(key)) {
-          map.set(key, {
-            code: it.code || 'Renglón',
-            description: it.description.trim(),
-            unit: it.unit || 'Unidad',
-            suggestedPrice: Number(it.costoLista) || 0,
-            source: `Cotización ${sq.quoteNumber}`
-          })
-        }
-      })
-    })
-
-    return Array.from(map.values())
-  }, [inventory, projects, savedQuotes])
-
-  // Cargar historial desde localStorage al iniciar
+  // Cargar perfil de empresa y cotizaciones guardadas al montar
   const loadSavedQuotesFromStorage = React.useCallback(() => {
     if (typeof window === "undefined") return
     try {
@@ -255,19 +292,33 @@ export default function QuotationsPage() {
               paymentTerms: parsed.paymentTerms || "Crédito 30 días",
               notes: parsed.notes || "",
               factoryDiscountPct: parsed.factoryDiscountPct ?? 12,
+              autoNormalMarginPct: parsed.autoNormalMarginPct ?? 21,
+              autoSpecialMarginPct: parsed.autoSpecialMarginPct ?? 15,
+              tightMarginThresholdPct: parsed.tightMarginThresholdPct ?? 18,
+              protectTightMargin: parsed.protectTightMargin ?? true,
               applyRetention1Pct: parsed.applyRetention1Pct ?? false,
               status: parsed.status || "Borrador",
-              items: (parsed.items || []).map((it: any, idx: number) => ({
-                id: it.id || `item-${idx}`,
-                code: it.code || `Renglón ${idx + 1}`,
-                description: it.description || "",
-                unit: it.unit || "Unidad",
-                costoLista: Number(it.costoLista) || 0,
-                precioPublico: Number(it.precioPublico) || 0,
-                isSpecialQuote: Boolean(it.isSpecialQuote),
-                divisor: Number(it.divisor) || (it.isSpecialQuote ? 0.85 : 0.79),
-                quantity: Number(it.quantity) || 1,
-              })),
+              items: (parsed.items || []).map((it: any, idx: number) => {
+                const div = Number(it.divisor) || (it.isSpecialQuote ? 0.85 : 0.79)
+                return {
+                  id: it.id || `item-${idx}`,
+                  code: it.code || `Renglón ${idx + 1}`,
+                  description: it.description || "",
+                  unit: it.unit || "Unidad",
+                  costoLista: Number(it.costoLista) || 0,
+                  precioPublico: Number(it.precioPublico) || 0,
+                  isSpecialQuote: Boolean(it.isSpecialQuote),
+                  divisor: div,
+                  pricingMode: it.pricingMode === "manual" ? "manual" : "auto",
+                  manualMarginPct:
+                    it.manualMarginPct !== undefined && it.manualMarginPct !== null
+                      ? Number(it.manualMarginPct)
+                      : divisorToMargin(div),
+                  isTightMarginOverride: Boolean(it.isTightMarginOverride),
+                  quantity: Number(it.quantity) || 1,
+                  catalogProductId: it.catalogProductId,
+                }
+              }),
               totals: parsed.totals || { totalCotizado: 0, costoTotal: 0, utilidadBruta: 0, margenRealPct: 0 },
               savedAt: parsed.savedAt || new Date().toISOString(),
               convertedProjectId: parsed.convertedProjectId,
@@ -285,46 +336,212 @@ export default function QuotationsPage() {
   React.useEffect(() => {
     setQuoteNumber(`COT-${new Date().getFullYear()}-${String(Math.floor(Math.random() * 900) + 100)}`)
     loadSavedQuotesFromStorage()
+    if (typeof window !== "undefined") {
+      try {
+        const storedProfile = localStorage.getItem(COMPANY_PROFILE_STORAGE_KEY)
+        if (storedProfile) {
+          setCompanyProfile({ ...DEFAULT_COMPANY_PDF_PROFILE, ...JSON.parse(storedProfile) })
+        }
+      } catch {}
+    }
   }, [loadSavedQuotesFromStorage])
 
-  // Cálculos específicos para cada ítem
-  const calculateItem = React.useCallback((item: QuotationItem) => {
-    // 1. Análisis de Margen Público
-    const factorCosto = item.precioPublico > 0 ? (item.costoLista / item.precioPublico) : 0
-    const margenPublico = item.precioPublico > 0 ? ((1 - factorCosto) * 100) : 0
-
-    // 2 y 3. Escenarios de Costo Real y Precio de Venta
-    const discountFactor = 1 - (Math.max(0, Math.min(99, factoryDiscountPct)) / 100)
-    let costoReal = item.costoLista
-    if (item.isSpecialQuote) {
-      // Descuento de fábrica directo sobre el costo lista (12% default -> * 0.88)
-      costoReal = item.costoLista * discountFactor
+  const saveCompanyProfile = () => {
+    if (typeof window !== "undefined") {
+      localStorage.setItem(COMPANY_PROFILE_STORAGE_KEY, JSON.stringify(companyProfile))
     }
+    setIsCompanyProfileOpen(false)
+    toast({
+      title: "Membrete de Empresa Guardado",
+      description: "Tus datos fiscales y de contacto aparecerán en todos los PDFs de cotización.",
+    })
+  }
 
-    // Precio Unitario Final
-    const precioUnitarioFinal = item.divisor > 0 ? (costoReal / item.divisor) : 0
-    const subtotal = precioUnitarioFinal * item.quantity
-    const costoTotalItem = costoReal * item.quantity
-    const utilidadItem = subtotal - costoTotalItem
-    const margenItemPct = subtotal > 0 ? (utilidadItem / subtotal) * 100 : 0
+  // Catálogo unificado para autocompletado rápido (prioriza el Catálogo Oficial de Firestore)
+  const unifiedQuickCatalog = React.useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        id?: string
+        code: string
+        description: string
+        category: string
+        unit: string
+        costoLista: number
+        precioPublico: number
+        isTightMargin: boolean
+        manualMarginPct?: number | null
+        source: "catalogo" | "inventario" | "proyecto"
+        sourceLabel: string
+      }
+    >()
 
-    return {
-      factorCosto,
-      margenPublico,
-      costoReal,
-      precioUnitarioFinal,
-      subtotal,
-      costoTotalItem,
-      utilidadItem,
-      margenItemPct
-    }
-  }, [factoryDiscountPct])
+    catalogProducts.forEach((cp) => {
+      const key = `${(cp.code || "").trim().toUpperCase()}::${(cp.description || "").trim().toUpperCase()}`
+      map.set(key, {
+        id: cp.id,
+        code: cp.code || "S/C",
+        description: cp.description.trim(),
+        category: cp.category || "General",
+        unit: cp.unit || "Unidad",
+        costoLista: Number(cp.costoLista) || 0,
+        precioPublico: Number(cp.precioPublico) || 0,
+        isTightMargin: Boolean(cp.isTightMargin),
+        manualMarginPct: cp.manualMarginPct,
+        source: "catalogo",
+        sourceLabel: "Catálogo",
+      })
+    })
 
-  // Cálculos globales
+    const existingDescSet = new Set(catalogProducts.map((cp) => (cp.description || "").trim().toUpperCase()))
+
+    inventory.forEach((inv) => {
+      const descKey = (inv.description || "").trim().toUpperCase()
+      if (!descKey || existingDescSet.has(descKey)) return
+      existingDescSet.add(descKey)
+      map.set(`INV::${descKey}`, {
+        code: inv.code || "INV",
+        description: inv.description.trim(),
+        category: "Inventario",
+        unit: "Unidad",
+        costoLista: Number(inv.unitPrice) || 0,
+        precioPublico: 0,
+        isTightMargin: false,
+        source: "inventario",
+        sourceLabel: "Inventario Global",
+      })
+    })
+
+    projects.forEach((proj) => {
+      ;(proj.expectedProducts || []).forEach((ep) => {
+        const descKey = (ep.description || "").trim().toUpperCase()
+        if (!descKey || existingDescSet.has(descKey)) return
+        existingDescSet.add(descKey)
+        map.set(`PROJ::${descKey}`, {
+          code: ep.code || "OC",
+          description: ep.description.trim(),
+          category: "Proyectos",
+          unit: ep.unit || "Unidad",
+          costoLista: 0,
+          precioPublico: Number(ep.unitPrice) || 0,
+          isTightMargin: false,
+          source: "proyecto",
+          sourceLabel: `OC: ${proj.name.slice(0, 22)}`,
+        })
+      })
+    })
+
+    return Array.from(map.values())
+  }, [catalogProducts, inventory, projects])
+
+  const filteredQuickAdd = React.useMemo(() => {
+    const q = quickAddQuery.trim().toLowerCase()
+    if (!q) return unifiedQuickCatalog.slice(0, 8)
+    return unifiedQuickCatalog
+      .filter(
+        (p) =>
+          p.description.toLowerCase().includes(q) ||
+          p.code.toLowerCase().includes(q) ||
+          p.category.toLowerCase().includes(q)
+      )
+      .slice(0, 12)
+  }, [unifiedQuickCatalog, quickAddQuery])
+
+  // Motor de cálculo inteligente por ítem (Automático + Manual + Excepción Margen Ajustado)
+  const calculateItem = React.useCallback(
+    (item: QuotationItem) => {
+      const costoLista = Math.max(0, Number(item.costoLista) || 0)
+      const precioPublico = Math.max(0, Number(item.precioPublico) || 0)
+      const quantity = Math.max(0, Number(item.quantity) || 0)
+
+      // 1. Análisis de Margen Público del producto
+      const factorCosto = precioPublico > 0 && costoLista > 0 ? costoLista / precioPublico : 0
+      const margenPublico = precioPublico > 0 && costoLista > 0 ? (1 - factorCosto) * 100 : 0
+
+      // 2. Detección automática o manual de "Margen Muy Ajustado"
+      const isAutoTightByThreshold =
+        protectTightMargin &&
+        precioPublico > 0 &&
+        costoLista > 0 &&
+        margenPublico < tightMarginThresholdPct
+      const isTightMargin = Boolean(item.isTightMarginOverride) || isAutoTightByThreshold
+      const isRuleExempt = protectTightMargin && isTightMargin
+
+      // 3. Costo real según regla:
+      // Si el producto está exento por margen ajustado en modo automático, NO aplicamos las reglas estándar (ni descuento fábrica)
+      const discountFactor = 1 - Math.max(0, Math.min(99, factoryDiscountPct)) / 100
+      const appliesSpecialDiscount = item.isSpecialQuote && (!isRuleExempt || item.pricingMode === "manual")
+      const costoReal = appliesSpecialDiscount ? costoLista * discountFactor : costoLista
+
+      // 4. Porcentaje de margen y divisor efectivo
+      let effectiveMarginPct: number
+      let appliedRuleLabel: string
+
+      if (item.pricingMode === "manual") {
+        effectiveMarginPct = clampMargin(item.manualMarginPct)
+        appliedRuleLabel = `Manual (${effectiveMarginPct.toFixed(1)}%)`
+      } else if (isRuleExempt) {
+        // Exento de reglas estándar por margen muy ajustado:
+        // Protege el precio para respetar el precio público (o el margen natural disponible sin exceder precio público)
+        if (precioPublico > costoLista && costoLista > 0) {
+          effectiveMarginPct = clampMargin(margenPublico)
+          appliedRuleLabel = "Exento · Precio Público"
+        } else {
+          effectiveMarginPct = clampMargin(item.manualMarginPct || 0)
+          appliedRuleLabel = "Exento · Margen Directo"
+        }
+      } else {
+        // Regla automática estándar
+        effectiveMarginPct = clampMargin(item.isSpecialQuote ? autoSpecialMarginPct : autoNormalMarginPct)
+        appliedRuleLabel = item.isSpecialQuote
+          ? `Auto Esp. (${effectiveMarginPct.toFixed(0)}%)`
+          : `Auto Normal (${effectiveMarginPct.toFixed(0)}%)`
+      }
+
+      const effectiveDivisor = marginToDivisor(effectiveMarginPct)
+
+      let precioUnitarioFinal = 0
+      if (item.pricingMode === "auto" && isRuleExempt && precioPublico > costoLista && costoLista > 0) {
+        // Garantizamos exactitud al centavo contra el Precio Público
+        precioUnitarioFinal = precioPublico
+      } else if (costoReal > 0 && effectiveDivisor > 0) {
+        precioUnitarioFinal = costoReal / effectiveDivisor
+      } else if (costoReal === 0 && precioPublico > 0) {
+        precioUnitarioFinal = precioPublico
+      }
+
+      const exceedsPublicPrice = precioPublico > 0 && precioUnitarioFinal > precioPublico + 0.01
+      const subtotal = precioUnitarioFinal * quantity
+      const costoTotalItem = costoReal * quantity
+      const utilidadItem = subtotal - costoTotalItem
+      const margenItemPct = subtotal > 0 ? (utilidadItem / subtotal) * 100 : 0
+
+      return {
+        factorCosto,
+        margenPublico,
+        isTightMargin,
+        isAutoTightByThreshold,
+        isRuleExempt,
+        appliesSpecialDiscount,
+        costoReal,
+        effectiveMarginPct,
+        effectiveDivisor,
+        appliedRuleLabel,
+        exceedsPublicPrice,
+        precioUnitarioFinal,
+        subtotal,
+        costoTotalItem,
+        utilidadItem,
+        margenItemPct,
+      }
+    },
+    [factoryDiscountPct, autoNormalMarginPct, autoSpecialMarginPct, tightMarginThresholdPct, protectTightMargin]
+  )
+
   const calculatedItems = React.useMemo(() => {
-    return items.map(item => ({
+    return items.map((item) => ({
       item,
-      calcs: calculateItem(item)
+      calcs: calculateItem(item),
     }))
   }, [items, calculateItem])
 
@@ -337,6 +554,8 @@ export default function QuotationsPage() {
     const liquidoRecibir = totalCotizado - retencion1
     const utilidadBruta = totalCotizado - costoTotal
     const margenRealPct = totalCotizado > 0 ? (utilidadBruta / totalCotizado) * 100 : 0
+    const tightItemsCount = calculatedItems.filter((c) => c.calcs.isRuleExempt).length
+    const manualItemsCount = calculatedItems.filter((c) => c.item.pricingMode === "manual").length
 
     return {
       totalCotizado,
@@ -346,90 +565,242 @@ export default function QuotationsPage() {
       retencion1,
       liquidoRecibir,
       utilidadBruta,
-      margenRealPct
+      margenRealPct,
+      tightItemsCount,
+      manualItemsCount,
     }
   }, [calculatedItems, applyRetention1Pct])
 
-  // Modificar ítem
+  // Modificar ítem de la cotización
   const updateItem = (id: string, updates: Partial<QuotationItem>) => {
-    setItems(prev => prev.map(it => {
-      if (it.id !== id) return it
-      const updated = { ...it, ...updates }
-      
-      // Si cambia el toggle de cotización especial, ajustar automáticamente el divisor por defecto
-      if (updates.isSpecialQuote !== undefined && updates.divisor === undefined) {
-        updated.divisor = updates.isSpecialQuote ? 0.85 : 0.79
-      }
-      return updated
-    }))
+    setItems((prev) =>
+      prev.map((it) => {
+        if (it.id !== id) return it
+        const updated = { ...it, ...updates }
+        if (updates.manualMarginPct !== undefined) {
+          updated.divisor = marginToDivisor(updates.manualMarginPct)
+        } else if (updates.isSpecialQuote !== undefined && updated.pricingMode === "auto") {
+          const targetPct = updates.isSpecialQuote ? autoSpecialMarginPct : autoNormalMarginPct
+          updated.manualMarginPct = targetPct
+          updated.divisor = marginToDivisor(targetPct)
+        }
+        return updated
+      })
+    )
   }
 
-  // Añadir ítem
-  const addItem = () => {
+  // Añadir producto vacío
+  const addBlankItem = () => {
     const nextNum = items.length + 1
+    setItems((prev) => [
+      ...prev,
+      {
+        id: `item-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        code: `Renglón ${nextNum}`,
+        description: "",
+        unit: "Galón",
+        costoLista: 0,
+        precioPublico: 0,
+        isSpecialQuote: false,
+        divisor: marginToDivisor(autoNormalMarginPct),
+        pricingMode: "auto",
+        manualMarginPct: autoNormalMarginPct,
+        isTightMarginOverride: false,
+        quantity: 1,
+      },
+    ])
+  }
+
+  // Añadir producto desde el Catálogo a la cotización
+  const addCatalogProductToQuote = (prod: {
+    id?: string
+    code: string
+    description: string
+    unit: string
+    costoLista: number
+    precioPublico: number
+    isTightMargin?: boolean
+    manualMarginPct?: number | null
+  }) => {
+    const hasCustomManual =
+      prod.manualMarginPct !== undefined && prod.manualMarginPct !== null && Number(prod.manualMarginPct) > 0
+    const initialMargin = hasCustomManual ? Number(prod.manualMarginPct) : autoNormalMarginPct
+
     const newItem: QuotationItem = {
       id: `item-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      code: `Renglón ${nextNum}`,
-      description: "",
-      unit: "Galón",
-      costoLista: 0,
-      precioPublico: 0,
+      code: prod.code || `Renglón ${items.length + 1}`,
+      description: prod.description,
+      unit: prod.unit || "Unidad",
+      costoLista: Number(prod.costoLista) || 0,
+      precioPublico: Number(prod.precioPublico) || 0,
       isSpecialQuote: false,
-      divisor: 0.79,
-      quantity: 1
+      divisor: marginToDivisor(initialMargin),
+      pricingMode: hasCustomManual ? "manual" : "auto",
+      manualMarginPct: initialMargin,
+      isTightMarginOverride: Boolean(prod.isTightMargin),
+      quantity: 1,
+      catalogProductId: prod.id,
     }
-    setItems(prev => [...prev, newItem])
+
+    setItems((prev) => {
+      // Si solo hay una fila vacía por defecto, reemplazarla
+      if (prev.length === 1 && !prev[0].description.trim() && prev[0].costoLista === 0) {
+        return [newItem]
+      }
+      return [...prev, newItem]
+    })
+    setQuickAddQuery("")
+    setIsQuickAddFocused(false)
+    toast({
+      title: "Producto añadido a la cotización",
+      description: `${prod.description}${prod.isTightMargin ? " (Protegido: Margen Ajustado)" : ""}`,
+    })
   }
 
-  // Duplicar ítem
+  // Guardar un ítem de la cotización al Catálogo de Firestore
+  const handleSaveRowToCatalog = async (item: QuotationItem) => {
+    if (!item.description.trim()) {
+      toast({ title: "Falta descripción", description: "Escribe el nombre del producto primero.", variant: "destructive" })
+      return
+    }
+    const alreadyExists = catalogProducts.some(
+      (cp) => cp.description.trim().toLowerCase() === item.description.trim().toLowerCase()
+    )
+    if (alreadyExists) {
+      toast({
+        title: "Ya existe en el Catálogo",
+        description: `"${item.description}" ya está registrado en tu Listado de Productos.`,
+      })
+      return
+    }
+    try {
+      const newId = await addCatalogProduct(db, {
+        code: item.code || "S/C",
+        description: item.description.trim(),
+        category: "Látex / Arquitectónica",
+        unit: item.unit || "Unidad",
+        costoLista: Number(item.costoLista) || 0,
+        precioPublico: Number(item.precioPublico) || 0,
+        isTightMargin: Boolean(item.isTightMarginOverride),
+        manualMarginPct: item.pricingMode === "manual" ? item.manualMarginPct : null,
+      })
+      updateItem(item.id, { catalogProductId: newId })
+      toast({
+        title: "✅ Guardado en el Listado de Productos",
+        description: `"${item.description}" quedó guardado en tu catálogo permanente.`,
+      })
+    } catch (err: any) {
+      toast({
+        title: "Error al guardar en catálogo",
+        description: err.message || "No se pudo guardar en Firestore.",
+        variant: "destructive",
+      })
+    }
+  }
+
   const duplicateItem = (item: QuotationItem) => {
     const nextNum = items.length + 1
-    const copy: QuotationItem = {
-      ...item,
-      id: `item-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      code: `Renglón ${nextNum}`,
-    }
-    setItems(prev => [...prev, copy])
-    toast({ title: "Línea duplicada", description: `Se duplicó "${item.description || copy.code}".` })
+    setItems((prev) => [
+      ...prev,
+      {
+        ...item,
+        id: `item-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        code: `Renglón ${nextNum}`,
+      },
+    ])
   }
 
-  // Eliminar ítem
   const removeItem = (id: string) => {
     if (items.length <= 1) {
       toast({
         title: "No se puede eliminar",
         description: "La cotización debe contener al menos un producto.",
-        variant: "destructive"
+        variant: "destructive",
       })
       return
     }
-    setItems(prev => prev.filter(it => it.id !== id))
+    setItems((prev) => prev.filter((it) => it.id !== id))
   }
 
-  // Acciones masivas en toda la tabla
+  // Acciones masivas que RESPETAN productos con Margen Ajustado y Manuales
   const toggleAllSpecialQuote = (enableSpecial: boolean) => {
-    setItems(prev => prev.map(it => ({
-      ...it,
-      isSpecialQuote: enableSpecial,
-      divisor: enableSpecial ? 0.85 : 0.79
-    })))
+    let updatedCount = 0
+    let skippedCount = 0
+    setItems((prev) =>
+      prev.map((it) => {
+        const c = calculateItem(it)
+        if (c.isRuleExempt || it.pricingMode === "manual") {
+          skippedCount++
+          return it
+        }
+        updatedCount++
+        const nextPct = enableSpecial ? autoSpecialMarginPct : autoNormalMarginPct
+        return {
+          ...it,
+          isSpecialQuote: enableSpecial,
+          manualMarginPct: nextPct,
+          divisor: marginToDivisor(nextPct),
+        }
+      })
+    )
     toast({
-      title: enableSpecial ? `Cotización Especial (-${factoryDiscountPct}%) activada en todo` : "Modo Venta Institucional Normal en todo",
-      description: `Se actualizaron los ${items.length} renglones de la cotización.`
+      title: enableSpecial
+        ? `Cotización Especial (-${factoryDiscountPct}%) aplicada a ${updatedCount} ítem(s)`
+        : `Modo Normal (${autoNormalMarginPct}%) aplicado a ${updatedCount} ítem(s)`,
+      description:
+        skippedCount > 0
+          ? `${skippedCount} producto(s) con Margen Ajustado o Manual quedaron protegidos sin cambios.`
+          : "Todos los renglones automáticos fueron actualizados.",
     })
   }
 
-  const applyDivisorToAll = (divisorVal: number) => {
-    setItems(prev => prev.map(it => ({
-      ...it,
-      divisor: divisorVal
-    })))
+  const applyMarginPctToEligible = (pct: number) => {
+    const cleanPct = clampMargin(pct)
+    let updatedCount = 0
+    let skippedCount = 0
+    setItems((prev) =>
+      prev.map((it) => {
+        const c = calculateItem(it)
+        if (c.isRuleExempt) {
+          skippedCount++
+          return it
+        }
+        updatedCount++
+        return {
+          ...it,
+          pricingMode: "manual",
+          manualMarginPct: cleanPct,
+          divisor: marginToDivisor(cleanPct),
+        }
+      })
+    )
     toast({
-      title: `Divisor ÷ ${divisorVal.toFixed(2)} aplicado a todos los ítems`,
+      title: `Margen manual ${cleanPct}% (÷ ${marginToDivisor(cleanPct)}) aplicado a ${updatedCount} ítem(s)`,
+      description:
+        skippedCount > 0
+          ? `${skippedCount} producto(s) con Margen Ajustado quedaron protegidos.`
+          : undefined,
     })
   }
 
-  // Reiniciar cotización
+  const resetAllToAuto = () => {
+    setItems((prev) =>
+      prev.map((it) => {
+        const pct = it.isSpecialQuote ? autoSpecialMarginPct : autoNormalMarginPct
+        return {
+          ...it,
+          pricingMode: "auto",
+          manualMarginPct: pct,
+          divisor: marginToDivisor(pct),
+        }
+      })
+    )
+    toast({
+      title: "Modo Automático restaurado",
+      description: "Los productos aplican las reglas globales (respetando la protección de margen ajustado).",
+    })
+  }
+
   const resetQuote = () => {
     if (confirm("¿Desea iniciar una nueva cotización en blanco?")) {
       setInstitution("")
@@ -447,22 +818,25 @@ export default function QuotationsPage() {
           costoLista: 0,
           precioPublico: 0,
           isSpecialQuote: false,
-          divisor: 0.79,
-          quantity: 1
-        }
+          divisor: marginToDivisor(autoNormalMarginPct),
+          pricingMode: "auto",
+          manualMarginPct: autoNormalMarginPct,
+          isTightMarginOverride: false,
+          quantity: 1,
+        },
       ])
       toast({ title: "Nueva Cotización Lista" })
     }
   }
 
-  // Guardar cotización
+  // Guardar cotización en historial
   const saveQuote = (silent = false): SavedQuotation | null => {
     if (!institution.trim()) {
       if (!silent) {
         toast({
           title: "Falta institución o cliente",
-          description: "Por favor indique el nombre de la institución o cliente antes de guardar.",
-          variant: "destructive"
+          description: "Indique el nombre de la institución o cliente antes de guardar.",
+          variant: "destructive",
         })
       }
       return null
@@ -481,6 +855,10 @@ export default function QuotationsPage() {
         paymentTerms,
         notes,
         factoryDiscountPct,
+        autoNormalMarginPct,
+        autoSpecialMarginPct,
+        tightMarginThresholdPct,
+        protectTightMargin,
         applyRetention1Pct,
         status: quoteStatus,
         items,
@@ -488,32 +866,27 @@ export default function QuotationsPage() {
           totalCotizado: totals.totalCotizado,
           costoTotal: totals.costoTotal,
           utilidadBruta: totals.utilidadBruta,
-          margenRealPct: totals.margenRealPct
+          margenRealPct: totals.margenRealPct,
         },
-        savedAt: new Date().toISOString()
+        savedAt: new Date().toISOString(),
       }
       localStorage.setItem(`quote_${quoteNumber}`, JSON.stringify(quoteData))
       loadSavedQuotesFromStorage()
       if (!silent) {
         toast({
           title: "✅ Cotización Guardada",
-          description: `La cotización ${quoteNumber} para ${institution} quedó guardada en el historial.`
+          description: `La cotización ${quoteNumber} para ${institution} quedó guardada en el historial.`,
         })
       }
       return quoteData
-    } catch (e) {
+    } catch {
       if (!silent) {
-        toast({
-          title: "Error al guardar",
-          description: "No se pudo guardar la cotización.",
-          variant: "destructive"
-        })
+        toast({ title: "Error al guardar", description: "No se pudo guardar la cotización.", variant: "destructive" })
       }
       return null
     }
   }
 
-  // Cargar una cotización del historial
   const handleLoadSavedQuote = (sq: SavedQuotation) => {
     setQuoteNumber(sq.quoteNumber)
     setReferenceProcess(sq.referenceProcess || "")
@@ -525,17 +898,17 @@ export default function QuotationsPage() {
     setPaymentTerms(sq.paymentTerms || "Crédito 30 días")
     setNotes(sq.notes || "")
     setFactoryDiscountPct(sq.factoryDiscountPct ?? 12)
+    setAutoNormalMarginPct(sq.autoNormalMarginPct ?? 21)
+    setAutoSpecialMarginPct(sq.autoSpecialMarginPct ?? 15)
+    setTightMarginThresholdPct(sq.tightMarginThresholdPct ?? 18)
+    setProtectTightMargin(sq.protectTightMargin ?? true)
     setApplyRetention1Pct(sq.applyRetention1Pct ?? false)
     setQuoteStatus(sq.status || "Borrador")
     setItems(sq.items)
-    setIsHistoryOpen(false)
-    toast({
-      title: `Cotización ${sq.quoteNumber} Cargada`,
-      description: `Cliente: ${sq.institution}`
-    })
+    setActiveTab("builder")
+    toast({ title: `Cotización ${sq.quoteNumber} Cargada`, description: `Cliente: ${sq.institution}` })
   }
 
-  // Duplicar una cotización del historial con nuevo correlativo
   const handleDuplicateSavedQuote = (sq: SavedQuotation) => {
     const newNum = `COT-${new Date().getFullYear()}-${String(Math.floor(Math.random() * 900) + 100)}`
     handleLoadSavedQuote({
@@ -543,15 +916,11 @@ export default function QuotationsPage() {
       id: newNum,
       quoteNumber: newNum,
       quoteDate: new Date().toISOString().split("T")[0],
-      status: "Borrador"
+      status: "Borrador",
     })
-    toast({
-      title: "Cotización Duplicada",
-      description: `Se creó la copia ${newNum} lista para editar.`
-    })
+    toast({ title: "Cotización Duplicada", description: `Se creó la copia ${newNum} lista para editar.` })
   }
 
-  // Eliminar cotización guardada
   const handleDeleteSavedQuote = (qNum: string) => {
     if (confirm(`¿Eliminar la cotización ${qNum} del historial?`)) {
       localStorage.removeItem(`quote_${qNum}`)
@@ -560,7 +929,72 @@ export default function QuotationsPage() {
     }
   }
 
-  // Importar Solicitud de Cotización desde Word (.docx/.doc) o PDF con IA
+  // Descargar PDF Formal estructurado (para cotización actual o desde el historial)
+  const handleDownloadPDF = (overrideQuote?: SavedQuotation) => {
+    try {
+      const targetItems = overrideQuote
+        ? overrideQuote.items.map((it) => {
+            const c = calculateItem(it)
+            return {
+              code: it.code || "S/C",
+              description: it.description,
+              unit: it.unit || "Unidad",
+              quantity: it.quantity,
+              unitPrice: c.precioUnitarioFinal,
+              subtotal: c.subtotal,
+            }
+          })
+        : calculatedItems.map(({ item, calcs }) => ({
+            code: item.code || "S/C",
+            description: item.description,
+            unit: item.unit || "Unidad",
+            quantity: item.quantity,
+            unitPrice: calcs.precioUnitarioFinal,
+            subtotal: calcs.subtotal,
+          }))
+
+      const targetTotalCotizado = overrideQuote
+        ? targetItems.reduce((a, b) => a + b.subtotal, 0)
+        : totals.totalCotizado
+      const targetSubSinIva = targetTotalCotizado / 1.13
+      const targetIva = targetTotalCotizado - targetSubSinIva
+      const targetApplyRet = overrideQuote ? overrideQuote.applyRetention1Pct : applyRetention1Pct
+      const targetRet = targetApplyRet && targetSubSinIva >= 100 ? targetSubSinIva * 0.01 : 0
+
+      generateFormalQuotationPDF({
+        quoteNumber: overrideQuote ? overrideQuote.quoteNumber : quoteNumber,
+        quoteDate: overrideQuote ? overrideQuote.quoteDate : quoteDate,
+        status: overrideQuote ? overrideQuote.status : quoteStatus,
+        institution: overrideQuote ? overrideQuote.institution : institution,
+        contactName: overrideQuote ? overrideQuote.contactName : contactName,
+        referenceProcess: overrideQuote ? overrideQuote.referenceProcess || "" : referenceProcess,
+        validityDays: overrideQuote ? overrideQuote.validityDays : validityDays,
+        deliveryTime: overrideQuote ? overrideQuote.deliveryTime || "" : deliveryTime,
+        paymentTerms: overrideQuote ? overrideQuote.paymentTerms || "" : paymentTerms,
+        notes: overrideQuote ? overrideQuote.notes || "" : notes,
+        applyRetention1Pct: targetApplyRet,
+        items: targetItems,
+        totals: {
+          subtotalSinIva: targetSubSinIva,
+          iva13: targetIva,
+          retencion1: targetRet,
+          liquidoRecibir: targetTotalCotizado - targetRet,
+          totalCotizado: targetTotalCotizado,
+        },
+        company: companyProfile,
+      })
+
+      toast({
+        title: "📄 PDF Formal Descargado",
+        description: `Cotización ${overrideQuote ? overrideQuote.quoteNumber : quoteNumber} lista para enviar al cliente.`,
+      })
+    } catch (err) {
+      console.error(err)
+      toast({ title: "Error generando PDF", variant: "destructive" })
+    }
+  }
+
+  // Importar Solicitud Word/PDF con IA (con cruce automático contra el Catálogo de Productos)
   const handleImportWordOrPdfWithAI = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
     if (!file) return
@@ -573,7 +1007,7 @@ export default function QuotationsPage() {
       toast({
         title: "Formato no soportado",
         description: "Seleccione un archivo Word (.docx / .doc) o PDF.",
-        variant: "destructive"
+        variant: "destructive",
       })
       return
     }
@@ -595,11 +1029,7 @@ export default function QuotationsPage() {
         dataUri = `data:${mime};base64,${b64}`
       }
 
-      const resp = await aiTenderParser({
-        pdfDataUri: dataUri,
-        documentName: file.name,
-      })
-
+      const resp = await aiTenderParser({ pdfDataUri: dataUri, documentName: file.name })
       if (!resp.success || !resp.data) {
         throw new Error(resp.error || "No se pudieron extraer los renglones del documento.")
       }
@@ -613,29 +1043,53 @@ export default function QuotationsPage() {
       if (d.paymentTerms) setPaymentTerms(d.paymentTerms)
 
       if (d.items && d.items.length > 0) {
-        const importedItems: QuotationItem[] = d.items.map((it, idx) => ({
-          id: `item-${Date.now()}-${idx}`,
-          code: it.code || `Renglón ${idx + 1}`,
-          description: it.description || `Producto ${idx + 1}`,
-          unit: it.unit || "Galón",
-          costoLista: Number(it.unitPrice) || 0,
-          precioPublico: Number(it.unitPrice) > 0 ? Number((Number(it.unitPrice) / 0.70).toFixed(2)) : 0,
-          isSpecialQuote: false,
-          divisor: 0.79,
-          quantity: Number(it.quantity) || 1,
-        }))
+        const importedItems: QuotationItem[] = d.items.map((it, idx) => {
+          const desc = (it.description || `Producto ${idx + 1}`).trim()
+          const matchedCat = catalogProducts.find(
+            (cp) =>
+              (it.code && cp.code && cp.code.trim().toLowerCase() === it.code.trim().toLowerCase()) ||
+              cp.description.trim().toLowerCase() === desc.toLowerCase()
+          )
+          const costo = matchedCat ? Number(matchedCat.costoLista) || 0 : Number(it.unitPrice) || 0
+          const pub = matchedCat
+            ? Number(matchedCat.precioPublico) || 0
+            : Number(it.unitPrice) > 0
+            ? Number((Number(it.unitPrice) / 0.7).toFixed(2))
+            : 0
+          const hasManual =
+            matchedCat?.manualMarginPct !== undefined &&
+            matchedCat?.manualMarginPct !== null &&
+            Number(matchedCat.manualMarginPct) > 0
+          const initMargin = hasManual ? Number(matchedCat!.manualMarginPct) : autoNormalMarginPct
+
+          return {
+            id: `item-${Date.now()}-${idx}`,
+            code: it.code || matchedCat?.code || `Renglón ${idx + 1}`,
+            description: desc,
+            unit: it.unit || matchedCat?.unit || "Galón",
+            costoLista: costo,
+            precioPublico: pub,
+            isSpecialQuote: false,
+            divisor: marginToDivisor(initMargin),
+            pricingMode: hasManual ? "manual" : "auto",
+            manualMarginPct: initMargin,
+            isTightMarginOverride: Boolean(matchedCat?.isTightMargin),
+            quantity: Number(it.quantity) || 1,
+            catalogProductId: matchedCat?.id,
+          }
+        })
         setItems(importedItems)
       }
 
       toast({
         title: isWord ? "Solicitud Word Importada con IA" : "Solicitud PDF Importada con IA",
-        description: `Se cargaron ${d.items?.length || 0} renglones en el cotizador.`
+        description: `Se cargaron ${d.items?.length || 0} renglones en el cotizador.`,
       })
     } catch (err: any) {
       toast({
         title: "Error al importar con IA",
         description: err.message || "No se pudo procesar el archivo.",
-        variant: "destructive"
+        variant: "destructive",
       })
     } finally {
       setIsImportingAI(false)
@@ -643,7 +1097,7 @@ export default function QuotationsPage() {
     }
   }
 
-  // Importar productos desde Excel (.xlsx)
+  // Importar filas de cotización desde Excel
   const handleImportExcel = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
     if (!file) return
@@ -660,14 +1114,22 @@ export default function QuotationsPage() {
 
           const imported: QuotationItem[] = []
           data.forEach((row: any, idx: number) => {
-            const desc = row["DESCRIPCION"] || row["DESCRIPCION DEL PRODUCTO"] || row["Descripcion"] || row["Producto"] || ""
-            const code = row["CODIGO"] || row["RENGLON"] || row["Codigo"] || `Renglón ${idx + 1}`
+            const desc =
+              row["DESCRIPCION"] ||
+              row["DESCRIPCIÓN"] ||
+              row["DESCRIPCION DEL PRODUCTO"] ||
+              row["Descripcion"] ||
+              row["Producto"] ||
+              ""
+            const code = row["CODIGO"] || row["CÓDIGO"] || row["RENGLON"] || row["Codigo"] || `Renglón ${idx + 1}`
             const unit = row["UNIDAD"] || row["Unidad"] || "Galón"
             const qty = Number(row["CANTIDAD"] || row["Cantidad"] || 1) || 1
-            const costo = Number(row["COSTO LISTA"] || row["COSTO"] || row["PRECIO VENTA"] || row["Costo"] || 0) || 0
-            const pub = Number(row["PRECIO PUBLICO"] || row["Publico"] || (costo > 0 ? (costo / 0.70).toFixed(2) : 0)) || 0
+            const costo = Number(row["COSTO LISTA"] || row["COSTO"] || row["Costo"] || 0) || 0
+            const pub = Number(row["PRECIO PUBLICO"] || row["PRECIO PÚBLICO"] || row["Publico"] || 0) || 0
+            const rawManualPct = Number(row["MARGEN %"] || row["PORCENTAJE"] || 0) || 0
 
             if (String(desc).trim()) {
+              const marginPct = rawManualPct > 0 ? clampMargin(rawManualPct) : autoNormalMarginPct
               imported.push({
                 id: `item-${Date.now()}-${idx}`,
                 code: String(code).trim(),
@@ -676,7 +1138,10 @@ export default function QuotationsPage() {
                 costoLista: costo,
                 precioPublico: pub,
                 isSpecialQuote: false,
-                divisor: 0.79,
+                divisor: marginToDivisor(marginPct),
+                pricingMode: rawManualPct > 0 ? "manual" : "auto",
+                manualMarginPct: marginPct,
+                isTightMarginOverride: false,
                 quantity: qty,
               })
             }
@@ -686,10 +1151,14 @@ export default function QuotationsPage() {
             setItems(imported)
             toast({ title: "Excel Importado", description: `Se cargaron ${imported.length} productos en la cotización.` })
           } else {
-            toast({ title: "Sin filas válidas", description: "Verifique que el Excel tenga columna DESCRIPCION y CANTIDAD.", variant: "destructive" })
+            toast({
+              title: "Sin filas válidas",
+              description: "Verifique que el Excel tenga columna DESCRIPCION y CANTIDAD.",
+              variant: "destructive",
+            })
           }
         } catch {
-          toast({ title: "Error leyendo Excel", description: "El archivo no tiene un formato Excel válido.", variant: "destructive" })
+          toast({ title: "Error leyendo Excel", description: "El archivo no es un Excel válido.", variant: "destructive" })
         }
       }
       reader.readAsBinaryString(file)
@@ -699,40 +1168,41 @@ export default function QuotationsPage() {
     e.target.value = ""
   }
 
-  // Exportar Cotización a Excel (.xlsx) con 2 pestañas: Oferta Cliente y Análisis Interno de Margen
+  // Exportar Cotización a Excel (.xlsx) con 2 pestañas
   const handleExportExcel = async () => {
     try {
       const XLSX = await import("xlsx")
       const wb = XLSX.utils.book_new()
 
-      // Hoja 1: Cotización Formal para el Cliente (sin costos internos)
       const clientRows = calculatedItems.map(({ item, calcs }, idx) => ({
         "No.": idx + 1,
         "Renglón / Código": item.code || `Renglón ${idx + 1}`,
         "Descripción del Producto": item.description,
         "Unidad de Medida": item.unit || "Unidad",
-        "Cantidad": item.quantity,
+        Cantidad: item.quantity,
         "Precio Unitario c/IVA ($)": Number(calcs.precioUnitarioFinal.toFixed(2)),
         "Subtotal c/IVA ($)": Number(calcs.subtotal.toFixed(2)),
       }))
       const wsClient = XLSX.utils.json_to_sheet(clientRows)
       XLSX.utils.book_append_sheet(wb, wsClient, "Oferta Cliente")
 
-      // Hoja 2: Análisis Interno de Costos y Márgenes
       const internalRows = calculatedItems.map(({ item, calcs }, idx) => ({
         "No.": idx + 1,
         "Renglón / Código": item.code || `Renglón ${idx + 1}`,
-        "Descripción": item.description,
-        "Unidad": item.unit || "Unidad",
+        Descripción: item.description,
+        Unidad: item.unit || "Unidad",
         "Costo Lista c/IVA ($)": item.costoLista,
         "Precio Público ($)": item.precioPublico,
-        "Factor Costo": Number(calcs.factorCosto.toFixed(2)),
         "Margen Público (%)": Number(calcs.margenPublico.toFixed(1)),
-        "Cotización Especial Fábrica": item.isSpecialQuote ? `SÍ (-${factoryDiscountPct}%)` : "NO (Normal)",
-        "Costo Real Fábrica ($)": Number(calcs.costoReal.toFixed(2)),
-        "Divisor (÷)": item.divisor,
+        "Margen Ajustado (Exento)": calcs.isRuleExempt ? "SÍ (Exento de Regla)" : "NO",
+        "Modo Precio": item.pricingMode === "manual" ? "Manual" : "Automático",
+        "Regla Aplicada": calcs.appliedRuleLabel,
+        "Cot. Especial Fábrica": calcs.appliesSpecialDiscount ? `SÍ (-${factoryDiscountPct}%)` : "NO",
+        "Costo Real ($)": Number(calcs.costoReal.toFixed(2)),
+        "Margen Aplicado (%)": Number(calcs.effectiveMarginPct.toFixed(1)),
+        "Divisor Equiv. (÷)": calcs.effectiveDivisor,
         "Precio Unitario Cotizado ($)": Number(calcs.precioUnitarioFinal.toFixed(2)),
-        "Cantidad": item.quantity,
+        Cantidad: item.quantity,
         "Subtotal Venta ($)": Number(calcs.subtotal.toFixed(2)),
         "Costo Total Línea ($)": Number(calcs.costoTotalItem.toFixed(2)),
         "Utilidad Bruta Línea ($)": Number(calcs.utilidadItem.toFixed(2)),
@@ -741,10 +1211,13 @@ export default function QuotationsPage() {
       const wsInternal = XLSX.utils.json_to_sheet(internalRows)
       XLSX.utils.book_append_sheet(wb, wsInternal, "Analisis Interno Margen")
 
-      XLSX.writeFile(wb, `Cotizacion_${quoteNumber}_${institution.replace(/[^a-zA-Z0-9]/g, "_").slice(0, 25)}.xlsx`)
+      XLSX.writeFile(
+        wb,
+        `Cotizacion_${quoteNumber}_${(institution || "Cliente").replace(/[^a-zA-Z0-9]/g, "_").slice(0, 25)}.xlsx`
+      )
       toast({
         title: "Excel Exportado",
-        description: "Incluye pestaña 'Oferta Cliente' y pestaña 'Análisis Interno Margen'."
+        description: "Incluye pestaña 'Oferta Cliente' y pestaña 'Análisis Interno Margen'.",
       })
     } catch (err) {
       console.error(err)
@@ -752,220 +1225,23 @@ export default function QuotationsPage() {
     }
   }
 
-  // Descargar PDF Formal para el Cliente usando jsPDF
-  const handleDownloadPDF = () => {
-    try {
-      const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "letter" })
-      const pageW = doc.internal.pageSize.getWidth()
-
-      // Encabezado Corporativo
-      doc.setFillColor(15, 23, 42) // Slate 900
-      doc.rect(0, 0, pageW, 34, "F")
-
-      doc.setTextColor(255, 255, 255)
-      doc.setFont("helvetica", "bold")
-      doc.setFontSize(18)
-      doc.text("PINTURAS TECNICOLOR", 14, 15)
-
-      doc.setFont("helvetica", "normal")
-      doc.setFontSize(9)
-      doc.setTextColor(16, 185, 129) // Emerald 500
-      doc.text("DIVISIÓN INSTITUCIONAL Y PROYECTOS ESPECIALES", 14, 21)
-      doc.setTextColor(203, 213, 225)
-      doc.text("San Salvador, El Salvador • Ventas Institucionales y Licitaciones", 14, 27)
-
-      // Caja derecha: N° Cotización
-      doc.setFillColor(16, 185, 129)
-      doc.roundedRect(pageW - 68, 8, 54, 18, 2, 2, "F")
-      doc.setTextColor(255, 255, 255)
-      doc.setFont("helvetica", "bold")
-      doc.setFontSize(9)
-      doc.text("COTIZACIÓN FORMAL", pageW - 41, 14, { align: "center" })
-      doc.setFontSize(11)
-      doc.text(quoteNumber, pageW - 41, 21, { align: "center" })
-
-      // Datos del Cliente
-      let y = 43
-      doc.setFillColor(248, 250, 252)
-      doc.setDrawColor(226, 232, 240)
-      doc.roundedRect(14, y - 5, pageW - 28, 28, 2, 2, "FD")
-
-      doc.setTextColor(15, 23, 42)
-      doc.setFont("helvetica", "bold")
-      doc.setFontSize(9)
-      doc.text("INSTITUCIÓN / CLIENTE:", 18, y + 1)
-      doc.setFont("helvetica", "normal")
-      doc.text((institution || "CLIENTE INSTITUCIONAL").slice(0, 65), 62, y + 1)
-
-      doc.setFont("helvetica", "bold")
-      doc.text("ATENCIÓN / CONTACTO:", 18, y + 7)
-      doc.setFont("helvetica", "normal")
-      doc.text((contactName || "Departamento de Compras / UACI").slice(0, 60), 62, y + 7)
-
-      doc.setFont("helvetica", "bold")
-      doc.text("PROCESO / REFERENCIA:", 18, y + 13)
-      doc.setFont("helvetica", "normal")
-      doc.text((referenceProcess || quoteNumber).slice(0, 55), 62, y + 13)
-
-      doc.setFont("helvetica", "bold")
-      doc.text("FECHA:", pageW - 72, y + 1)
-      doc.setFont("helvetica", "normal")
-      doc.text(new Date(quoteDate).toLocaleDateString(), pageW - 48, y + 1)
-
-      doc.setFont("helvetica", "bold")
-      doc.text("VALIDEZ:", pageW - 72, y + 7)
-      doc.setFont("helvetica", "normal")
-      doc.text((validityDays || "30 días").slice(0, 22), pageW - 48, y + 7)
-
-      doc.setFont("helvetica", "bold")
-      doc.text("ENTREGA:", pageW - 72, y + 13)
-      doc.setFont("helvetica", "normal")
-      doc.text((deliveryTime || "Inmediata").slice(0, 22), pageW - 48, y + 13)
-
-      // Encabezado de Tabla
-      y = 78
-      doc.setFillColor(15, 23, 42)
-      doc.rect(14, y, pageW - 28, 8, "F")
-      doc.setTextColor(255, 255, 255)
-      doc.setFont("helvetica", "bold")
-      doc.setFontSize(8.5)
-      doc.text("RENGLÓN", 17, y + 5.5)
-      doc.text("DESCRIPCIÓN TÉCNICA DEL PRODUCTO", 42, y + 5.5)
-      doc.text("UNIDAD", 132, y + 5.5, { align: "center" })
-      doc.text("CANT.", 153, y + 5.5, { align: "right" })
-      doc.text("P. UNIT ($)", 176, y + 5.5, { align: "right" })
-      doc.text("TOTAL ($)", pageW - 16, y + 5.5, { align: "right" })
-
-      y += 8
-      doc.setTextColor(15, 23, 42)
-      doc.setFont("helvetica", "normal")
-      doc.setFontSize(8.5)
-
-      calculatedItems.forEach(({ item, calcs }, idx) => {
-        const descLines = doc.splitTextToSize(item.description || `Producto ${idx + 1}`, 78)
-        const rowH = Math.max(8, descLines.length * 4.5 + 3)
-
-        if (y + rowH > 230) {
-          doc.addPage()
-          y = 20
-        }
-
-        if (idx % 2 === 1) {
-          doc.setFillColor(248, 250, 252)
-          doc.rect(14, y, pageW - 28, rowH, "F")
-        }
-
-        doc.setDrawColor(226, 232, 240)
-        doc.line(14, y + rowH, pageW - 14, y + rowH)
-
-        doc.setFont("helvetica", "bold")
-        doc.text((item.code || `${idx + 1}`).slice(0, 12), 17, y + 5.5)
-        doc.setFont("helvetica", "normal")
-        doc.text(descLines, 42, y + 5.5)
-        doc.text((item.unit || "Unidad").slice(0, 14), 132, y + 5.5, { align: "center" })
-        doc.text(String(item.quantity), 153, y + 5.5, { align: "right" })
-        doc.text(`$${calcs.precioUnitarioFinal.toFixed(2)}`, 176, y + 5.5, { align: "right" })
-        doc.setFont("helvetica", "bold")
-        doc.text(`$${calcs.subtotal.toFixed(2)}`, pageW - 16, y + 5.5, { align: "right" })
-
-        y += rowH
-      })
-
-      // Totales y Condiciones
-      y += 8
-      if (y > 220) {
-        doc.addPage()
-        y = 25
-      }
-
-      // Caja de Totales
-      doc.setFillColor(248, 250, 252)
-      doc.setDrawColor(203, 213, 225)
-      doc.roundedRect(pageW - 84, y, 70, applyRetention1Pct ? 30 : 24, 2, 2, "FD")
-
-      doc.setFont("helvetica", "normal")
-      doc.setFontSize(8.5)
-      doc.setTextColor(71, 85, 105)
-      doc.text("Subtotal (sin IVA):", pageW - 80, y + 6)
-      doc.text(`$${totals.subtotalSinIva.toFixed(2)}`, pageW - 18, y + 6, { align: "right" })
-
-      doc.text("IVA (13%):", pageW - 80, y + 12)
-      doc.text(`$${totals.iva13.toFixed(2)}`, pageW - 18, y + 12, { align: "right" })
-
-      if (applyRetention1Pct) {
-        doc.text(" (-) Retención IVA 1%:", pageW - 80, y + 18)
-        doc.text(`-$${totals.retencion1.toFixed(2)}`, pageW - 18, y + 18, { align: "right" })
-      }
-
-      const totalY = applyRetention1Pct ? y + 26 : y + 20
-      doc.setFont("helvetica", "bold")
-      doc.setFontSize(10)
-      doc.setTextColor(15, 23, 42)
-      doc.text("TOTAL OFERTA:", pageW - 80, totalY)
-      doc.text(`$${totals.totalCotizado.toFixed(2)}`, pageW - 18, totalY, { align: "right" })
-
-      // Condiciones Comerciales a la izquierda
-      doc.setFont("helvetica", "bold")
-      doc.setFontSize(8.5)
-      doc.text("CONDICIONES COMERCIALES:", 14, y + 4)
-      doc.setFont("helvetica", "normal")
-      doc.setFontSize(8)
-      doc.setTextColor(71, 85, 105)
-      const conds = [
-        `• Validez de la oferta: ${validityDays}`,
-        `• Tiempo de entrega: ${deliveryTime}`,
-        `• Condiciones de pago: ${paymentTerms}`,
-        notes ? `• Nota: ${notes}` : "• Precios incluyen 13% de IVA."
-      ]
-      conds.forEach((c, i) => {
-        doc.text(c.slice(0, 75), 14, y + 10 + i * 5)
-      })
-
-      // Firmas
-      const signY = Math.max(y + 52, 248)
-      doc.setDrawColor(100, 116, 139)
-      doc.line(25, signY, 85, signY)
-      doc.line(pageW - 85, signY, pageW - 25, signY)
-
-      doc.setFont("helvetica", "bold")
-      doc.setFontSize(8.5)
-      doc.setTextColor(15, 23, 42)
-      doc.text("Firma Autorizada y Sello", 55, signY + 5, { align: "center" })
-      doc.text("Aceptación de la Institución / Cliente", pageW - 55, signY + 5, { align: "center" })
-      doc.setFont("helvetica", "normal")
-      doc.setFontSize(7.5)
-      doc.setTextColor(100, 116, 139)
-      doc.text("Pinturas Tecnicolor - División Institucional", 55, signY + 9, { align: "center" })
-      doc.text("Nombre, Firma, Fecha y Sello de Recepción", pageW - 55, signY + 9, { align: "center" })
-
-      doc.save(`Cotizacion_${quoteNumber}.pdf`)
-      toast({
-        title: "PDF Descargado",
-        description: `Se generó el archivo Cotizacion_${quoteNumber}.pdf listo para enviar al cliente.`
-      })
-    } catch (err) {
-      console.error(err)
-      toast({ title: "Error generando PDF", variant: "destructive" })
-    }
-  }
-
-  // Convertir Cotización Aprobada en un Proyecto Institucional en Firestore
+  // Convertir Cotización Aprobada en Proyecto Institucional en Firestore
   const handleConvertToProject = async () => {
     if (!institution.trim()) {
       toast({
         title: "Falta nombre de Institución / Cliente",
         description: "Ingrese la institución antes de convertir la cotización en proyecto.",
-        variant: "destructive"
+        variant: "destructive",
       })
       return
     }
 
-    const validItems = calculatedItems.filter(c => c.item.description.trim() !== "")
+    const validItems = calculatedItems.filter((c) => c.item.description.trim() !== "")
     if (validItems.length === 0) {
       toast({
         title: "Sin productos",
         description: "Agregue al menos un producto con descripción para crear el proyecto.",
-        variant: "destructive"
+        variant: "destructive",
       })
       return
     }
@@ -976,9 +1252,10 @@ export default function QuotationsPage() {
       let matchedCustName = institution.trim()
 
       const existingCust = customers.find(
-        c => c.name.trim().toLowerCase() === matchedCustName.toLowerCase() ||
-             c.name.trim().toLowerCase().includes(matchedCustName.toLowerCase()) ||
-             matchedCustName.toLowerCase().includes(c.name.trim().toLowerCase())
+        (c) =>
+          c.name.trim().toLowerCase() === matchedCustName.toLowerCase() ||
+          c.name.trim().toLowerCase().includes(matchedCustName.toLowerCase()) ||
+          matchedCustName.toLowerCase().includes(c.name.trim().toLowerCase())
       )
 
       if (existingCust) {
@@ -1022,1038 +1299,2083 @@ export default function QuotationsPage() {
       setQuoteStatus("Aprobada")
       const saved = saveQuote(true)
       if (saved && createdProjId) {
-        localStorage.setItem(`quote_${quoteNumber}`, JSON.stringify({ ...saved, status: "Aprobada", convertedProjectId: createdProjId }))
+        localStorage.setItem(
+          `quote_${quoteNumber}`,
+          JSON.stringify({ ...saved, status: "Aprobada", convertedProjectId: createdProjId })
+        )
         loadSavedQuotesFromStorage()
       }
 
       toast({
         title: "🚀 Proyecto Institucional Creado",
-        description: `La cotización ${quoteNumber} se convirtió en el proyecto "${projName}" con ${expectedProducts.length} renglones.`
+        description: `La cotización ${quoteNumber} se convirtió en "${projName}" con ${expectedProducts.length} renglones.`,
       })
-
       router.push("/institutional")
     } catch (err: any) {
-      console.error(err)
       toast({
         title: "Error al crear proyecto",
         description: err.message || "No se pudo convertir la cotización en proyecto.",
-        variant: "destructive"
+        variant: "destructive",
       })
     } finally {
       setIsConvertingToProject(false)
     }
   }
 
-  // Imprimir ventana nativa
-  const printQuote = () => {
-    window.print()
+  // ------------------------------------------------------------------
+  // CRUD DEL LISTADO DE PRODUCTOS (CATÁLOGO EN FIRESTORE)
+  // ------------------------------------------------------------------
+  const openCreateCatalogModal = () => {
+    setEditingCatalogProduct(null)
+    setProductForm({
+      code: "",
+      description: "",
+      category: "Látex / Arquitectónica",
+      unit: "Galón",
+      costoLista: 0,
+      precioPublico: 0,
+      isTightMargin: false,
+      manualMarginPct: "",
+      notes: "",
+    })
+    setIsProductModalOpen(true)
   }
+
+  const openEditCatalogModal = (prod: CatalogProduct) => {
+    setEditingCatalogProduct(prod)
+    setProductForm({
+      code: prod.code || "",
+      description: prod.description || "",
+      category: prod.category || "Látex / Arquitectónica",
+      unit: prod.unit || "Galón",
+      costoLista: Number(prod.costoLista) || 0,
+      precioPublico: Number(prod.precioPublico) || 0,
+      isTightMargin: Boolean(prod.isTightMargin),
+      manualMarginPct:
+        prod.manualMarginPct !== undefined && prod.manualMarginPct !== null ? String(prod.manualMarginPct) : "",
+      notes: prod.notes || "",
+    })
+    setIsProductModalOpen(true)
+  }
+
+  const handleSaveCatalogProduct = async () => {
+    if (!productForm.description.trim()) {
+      toast({
+        title: "Falta descripción",
+        description: "Ingrese el nombre o descripción técnica del producto.",
+        variant: "destructive",
+      })
+      return
+    }
+    setIsSavingProduct(true)
+    try {
+      const payload = {
+        code: productForm.code.trim() || "S/C",
+        description: productForm.description.trim(),
+        category: productForm.category || "Otros",
+        unit: productForm.unit.trim() || "Unidad",
+        costoLista: Number(productForm.costoLista) || 0,
+        precioPublico: Number(productForm.precioPublico) || 0,
+        isTightMargin: Boolean(productForm.isTightMargin),
+        manualMarginPct:
+          productForm.manualMarginPct.trim() !== "" ? clampMargin(Number(productForm.manualMarginPct)) : null,
+        notes: productForm.notes.trim(),
+      }
+      if (editingCatalogProduct) {
+        await updateCatalogProduct(db, editingCatalogProduct.id, payload)
+        toast({ title: "✅ Producto Actualizado", description: `"${payload.description}" actualizado en tu catálogo.` })
+      } else {
+        await addCatalogProduct(db, payload)
+        toast({ title: "✅ Producto Agregado", description: `"${payload.description}" añadido al Listado de Productos.` })
+      }
+      setIsProductModalOpen(false)
+    } catch (err: any) {
+      toast({
+        title: "Error al guardar producto",
+        description: err.message || "No se pudo guardar en Firestore.",
+        variant: "destructive",
+      })
+    } finally {
+      setIsSavingProduct(false)
+    }
+  }
+
+  const handleDeleteCatalogProd = async (prod: CatalogProduct) => {
+    if (!confirm(`¿Eliminar "${prod.description}" del Listado de Productos?`)) return
+    try {
+      await deleteCatalogProduct(db, prod.id)
+      toast({ title: "Producto eliminado", description: `"${prod.description}" fue removido del catálogo.` })
+    } catch (err: any) {
+      toast({ title: "Error al eliminar", description: err.message, variant: "destructive" })
+    }
+  }
+
+  // Descargar plantilla Excel para cargar listado masivo de productos al catálogo
+  const handleDownloadCatalogTemplate = async () => {
+    const XLSX = await import("xlsx")
+    const sample = [
+      {
+        CODIGO: "PT-001",
+        DESCRIPCION: "PINTURA LÁTEX ARQUITECTÓNICA BLANCO MATE (CUBETA 5 GL)",
+        CATEGORIA: "Látex / Arquitectónica",
+        UNIDAD: "Cubeta 5 Gal",
+        "COSTO LISTA": 129.5,
+        "PRECIO PUBLICO": 185.0,
+        "MARGEN AJUSTADO": "NO",
+        "MARGEN MANUAL %": "",
+      },
+      {
+        CODIGO: "SOL-010",
+        DESCRIPCION: "THINNER ACRÍLICO ESTÁNDAR (GALÓN)",
+        CATEGORIA: "Solventes / Thinners",
+        UNIDAD: "Galón",
+        "COSTO LISTA": 14.5,
+        "PRECIO PUBLICO": 16.5,
+        "MARGEN AJUSTADO": "SI",
+        "MARGEN MANUAL %": 12,
+      },
+    ]
+    const wb = XLSX.utils.book_new()
+    const ws = XLSX.utils.json_to_sheet(sample)
+    XLSX.utils.book_append_sheet(wb, ws, "Listado Productos")
+    XLSX.writeFile(wb, "Plantilla_Catalogo_Productos_Tecnicolor.xlsx")
+  }
+
+  // Importar masivamente productos al Catálogo de Firestore desde Excel
+  const handleImportCatalogExcel = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    if (!file) return
+    try {
+      const XLSX = await import("xlsx")
+      const reader = new FileReader()
+      reader.onload = async (evt) => {
+        try {
+          const bstr = evt.target?.result
+          const wb = XLSX.read(bstr, { type: "binary" })
+          const ws = wb.Sheets[wb.SheetNames[0]]
+          const rows = XLSX.utils.sheet_to_json(ws)
+
+          const existingKeys = new Set(
+            catalogProducts.map((p) => (p.description || "").trim().toLowerCase())
+          )
+          const toAdd: Omit<CatalogProduct, "id" | "createdAt">[] = []
+
+          rows.forEach((row: any, idx: number) => {
+            const desc = String(
+              row["DESCRIPCION"] ||
+                row["DESCRIPCIÓN"] ||
+                row["PRODUCTO"] ||
+                row["Descripcion"] ||
+                row["Producto"] ||
+                ""
+            ).trim()
+            if (!desc || existingKeys.has(desc.toLowerCase())) return
+            existingKeys.add(desc.toLowerCase())
+
+            const code = String(row["CODIGO"] || row["CÓDIGO"] || row["Codigo"] || `P-${idx + 1}`).trim()
+            const category = String(row["CATEGORIA"] || row["CATEGORÍA"] || row["Categoria"] || "Otros").trim()
+            const unit = String(row["UNIDAD"] || row["Unidad"] || "Unidad").trim()
+            const costoLista = Number(row["COSTO LISTA"] || row["COSTO"] || row["Costo"] || 0) || 0
+            const precioPublico =
+              Number(row["PRECIO PUBLICO"] || row["PRECIO PÚBLICO"] || row["Publico"] || 0) || 0
+            const tightFlagRaw = String(row["MARGEN AJUSTADO"] || row["AJUSTADO"] || "").trim().toUpperCase()
+            const isTight = tightFlagRaw === "SI" || tightFlagRaw === "SÍ" || tightFlagRaw === "TRUE" || tightFlagRaw === "1"
+            const rawManual = row["MARGEN MANUAL %"] ?? row["MARGEN %"]
+            const manualMarginPct =
+              rawManual !== undefined && rawManual !== null && String(rawManual).trim() !== ""
+                ? clampMargin(Number(rawManual))
+                : null
+
+            toAdd.push({
+              code,
+              description: desc,
+              category,
+              unit,
+              costoLista,
+              precioPublico,
+              isTightMargin: isTight,
+              manualMarginPct,
+            })
+          })
+
+          if (toAdd.length === 0) {
+            toast({
+              title: "Sin productos nuevos",
+              description: "No se encontraron productos nuevos (o ya existen todos en tu catálogo).",
+            })
+            return
+          }
+
+          setIsSyncingCatalog(true)
+          const count = await addCatalogProductsBatch(db, toAdd)
+          toast({
+            title: `📦 ${count} producto(s) importados al Catálogo`,
+            description: "Ya están disponibles en Firestore para cotizar con 1 clic.",
+          })
+        } catch {
+          toast({ title: "Error leyendo Excel", variant: "destructive" })
+        } finally {
+          setIsSyncingCatalog(false)
+        }
+      }
+      reader.readAsBinaryString(file)
+    } catch (err) {
+      console.error(err)
+    }
+    e.target.value = ""
+  }
+
+  // Sincronizar productos desde Inventario Global y Proyectos al Catálogo oficial
+  const handleImportFromSystemToCatalog = async () => {
+    const existingSet = new Set(catalogProducts.map((p) => (p.description || "").trim().toLowerCase()))
+    const toAdd: Omit<CatalogProduct, "id" | "createdAt">[] = []
+
+    inventory.forEach((inv) => {
+      const desc = (inv.description || "").trim()
+      if (!desc || existingSet.has(desc.toLowerCase())) return
+      existingSet.add(desc.toLowerCase())
+      toAdd.push({
+        code: inv.code || "INV",
+        description: desc,
+        category: "Otros",
+        unit: "Unidad",
+        costoLista: Number(inv.unitPrice) || 0,
+        precioPublico: 0,
+        isTightMargin: false,
+        manualMarginPct: null,
+      })
+    })
+
+    projects.forEach((proj) => {
+      ;(proj.expectedProducts || []).forEach((ep) => {
+        const desc = (ep.description || "").trim()
+        if (!desc || existingSet.has(desc.toLowerCase())) return
+        existingSet.add(desc.toLowerCase())
+        toAdd.push({
+          code: ep.code || "OC",
+          description: desc,
+          category: "Otros",
+          unit: ep.unit || "Unidad",
+          costoLista: 0,
+          precioPublico: Number(ep.unitPrice) || 0,
+          isTightMargin: false,
+          manualMarginPct: null,
+        })
+      })
+    })
+
+    if (toAdd.length === 0) {
+      toast({
+        title: "Catálogo al día",
+        description: "Todos los productos de Inventario y Proyectos ya están en tu catálogo.",
+      })
+      return
+    }
+
+    setIsSyncingCatalog(true)
+    try {
+      const added = await addCatalogProductsBatch(db, toAdd.slice(0, 150))
+      toast({
+        title: `✅ ${added} producto(s) traídos al Catálogo`,
+        description: "Ahora puedes editarles su Costo Lista, Precio Público o marcarlos como Margen Ajustado.",
+      })
+    } catch (err: any) {
+      toast({ title: "Error sincronizando", description: err.message, variant: "destructive" })
+    } finally {
+      setIsSyncingCatalog(false)
+    }
+  }
+
+  const filteredCatalog = React.useMemo(() => {
+    const q = catalogSearch.trim().toLowerCase()
+    return catalogProducts.filter((p) => {
+      if (catalogCategoryFilter !== "all" && (p.category || "Otros") !== catalogCategoryFilter) return false
+      const pubMargin =
+        p.precioPublico > 0 && p.costoLista > 0 ? (1 - p.costoLista / p.precioPublico) * 100 : null
+      const isTight =
+        Boolean(p.isTightMargin) || (pubMargin !== null && pubMargin < tightMarginThresholdPct)
+      if (catalogOnlyTightFilter && !isTight) return false
+      if (!q) return true
+      return (
+        (p.description || "").toLowerCase().includes(q) ||
+        (p.code || "").toLowerCase().includes(q) ||
+        (p.category || "").toLowerCase().includes(q)
+      )
+    })
+  }, [catalogProducts, catalogSearch, catalogCategoryFilter, catalogOnlyTightFilter, tightMarginThresholdPct])
+
+  const filteredHistory = React.useMemo(() => {
+    const q = historySearch.trim().toLowerCase()
+    return savedQuotes.filter((sq) => {
+      if (historyStatusFilter !== "all" && sq.status !== historyStatusFilter) return false
+      if (!q) return true
+      return (
+        sq.quoteNumber.toLowerCase().includes(q) ||
+        sq.institution.toLowerCase().includes(q) ||
+        (sq.referenceProcess || "").toLowerCase().includes(q) ||
+        (sq.contactName || "").toLowerCase().includes(q)
+      )
+    })
+  }, [savedQuotes, historySearch, historyStatusFilter])
+
+  // Cálculo informativo dentro del modal de crear/editar producto de catálogo
+  const formPubMargin =
+    productForm.precioPublico > 0 && productForm.costoLista > 0
+      ? (1 - productForm.costoLista / productForm.precioPublico) * 100
+      : null
 
   return (
     <AppLayout>
-      <div className="space-y-6 text-slate-100 max-w-full pb-16 print:text-slate-900 print:pb-0">
-        
-        {/* Datalist global para autocompletado rápido de descripciones */}
-        <datalist id="paint-catalog-list">
-          {productCatalog.map((prod, i) => (
-            <option key={i} value={prod.description}>
-              {prod.code} • {prod.unit} • ${prod.suggestedPrice.toFixed(2)} ({prod.source})
-            </option>
-          ))}
-        </datalist>
+      <div className="space-y-6 max-w-full pb-16 print:pb-0">
+        {/* Inputs ocultos de archivos */}
+        <input
+          type="file"
+          ref={aiFileInputRef}
+          className="hidden"
+          accept=".docx,.doc,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/msword,.pdf,application/pdf"
+          onChange={handleImportWordOrPdfWithAI}
+        />
+        <input
+          type="file"
+          ref={excelFileInputRef}
+          className="hidden"
+          accept=".xlsx,.xls"
+          onChange={handleImportExcel}
+        />
+        <input
+          type="file"
+          ref={catalogExcelInputRef}
+          className="hidden"
+          accept=".xlsx,.xls,.csv"
+          onChange={handleImportCatalogExcel}
+        />
 
-        {/* ENCABEZADO PRINCIPAL DE LA PÁGINA */}
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-slate-800 pb-5 print:hidden">
-          <div>
-            <div className="flex items-center gap-3">
-              <div className="p-2.5 rounded-xl bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 shadow-inner">
-                <Calculator className="h-6 w-6" />
+        {/* ENCABEZADO PRINCIPAL COHERENTE CON EL RESTO DEL SISTEMA */}
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-border pb-5 print:hidden">
+          <div className="flex items-start gap-3">
+            <div className="p-2.5 rounded-xl bg-primary/10 text-primary border border-primary/20 shrink-0">
+              <Calculator className="h-6 w-6" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h2 className="text-2xl font-bold font-headline tracking-tight text-foreground">
+                  Cotizaciones Institucionales
+                </h2>
+                <Badge variant="outline" className="font-mono text-xs bg-primary/5 text-primary border-primary/25">
+                  {quoteNumber}
+                </Badge>
+                <Badge
+                  variant={
+                    quoteStatus === "Aprobada"
+                      ? "default"
+                      : quoteStatus === "Rechazada"
+                      ? "destructive"
+                      : "secondary"
+                  }
+                  className="text-[11px]"
+                >
+                  {quoteStatus}
+                </Badge>
               </div>
-              <div>
-                <div className="flex items-center gap-2 flex-wrap">
-                  <h2 className="text-2xl font-black font-headline tracking-tight text-white">
-                    Cotizador Institucional de Pinturas
-                  </h2>
-                  <Badge variant="outline" className="bg-emerald-500/10 text-emerald-400 border-emerald-500/30 text-[10px] font-mono">
-                    {quoteNumber}
-                  </Badge>
-                  <Badge
-                    className={
-                      quoteStatus === "Aprobada"
-                        ? "bg-emerald-600 text-white text-[10px]"
-                        : quoteStatus === "Enviada"
-                        ? "bg-blue-600 text-white text-[10px]"
-                        : quoteStatus === "Rechazada"
-                        ? "bg-rose-600 text-white text-[10px]"
-                        : "bg-slate-800 text-slate-300 text-[10px]"
-                    }
-                  >
-                    {quoteStatus}
-                  </Badge>
-                </div>
-                <p className="text-xs text-slate-400 mt-0.5">
-                  Cálculo automático de precios institucionales, importación Word/PDF con IA, historial y conversión directa a Proyecto.
-                </p>
-              </div>
+              <p className="text-xs text-muted-foreground mt-1">
+                Catálogo de productos, reglas inteligentes de margen (automático, manual y protección de margen ajustado) y exportación PDF formal.
+              </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
-            {/* Inputs ocultos para importar */}
-            <input
-              type="file"
-              ref={aiFileInputRef}
-              className="hidden"
-              accept=".docx,.doc,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/msword,.pdf,application/pdf"
-              onChange={handleImportWordOrPdfWithAI}
-            />
-            <input
-              type="file"
-              ref={excelFileInputRef}
-              className="hidden"
-              accept=".xlsx,.xls"
-              onChange={handleImportExcel}
-            />
-
             <Button
               variant="outline"
               size="sm"
               disabled={isImportingAI}
               onClick={() => aiFileInputRef.current?.click()}
-              className="bg-blue-950/50 border-blue-500/40 hover:bg-blue-900/50 text-blue-300 gap-1.5 text-xs font-bold"
+              className="gap-1.5 text-xs font-semibold border-primary/30 text-primary hover:bg-primary/10"
               title="Subir solicitud de cotización o pliego en Word (.docx/.doc) o PDF"
             >
-              {isImportingAI ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5 text-blue-400" />}
+              {isImportingAI ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
               Importar Word / PDF (IA)
             </Button>
 
             <Button
               variant="outline"
               size="sm"
-              onClick={() => {
-                loadSavedQuotesFromStorage()
-                setIsHistoryOpen(true)
-              }}
-              className="bg-slate-900 border-slate-700 hover:bg-slate-800 text-slate-200 gap-1.5 text-xs"
+              onClick={() => setIsCompanyProfileOpen(true)}
+              className="gap-1.5 text-xs"
+              title="Configurar NIT, NRC, dirección y firma que aparecen en el PDF"
             >
-              <FolderOpen className="h-3.5 w-3.5 text-amber-400" />
-              Historial ({savedQuotes.length})
+              <Settings2 className="h-3.5 w-3.5" /> Datos PDF
             </Button>
 
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={resetQuote}
-              className="bg-slate-900 border-slate-700 hover:bg-slate-800 text-slate-300 gap-1.5 text-xs"
-            >
+            <Button variant="outline" size="sm" onClick={resetQuote} className="gap-1.5 text-xs">
               <RotateCcw className="h-3.5 w-3.5" /> Nueva
             </Button>
 
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => saveQuote(false)}
-              className="bg-slate-900 border-slate-700 hover:bg-slate-800 text-slate-200 gap-1.5 text-xs font-bold"
-            >
-              <Save className="h-3.5 w-3.5 text-blue-400" /> Guardar
+            <Button variant="outline" size="sm" onClick={() => saveQuote(false)} className="gap-1.5 text-xs font-semibold">
+              <Save className="h-3.5 w-3.5 text-primary" /> Guardar
             </Button>
 
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={handleExportExcel}
-              className="bg-slate-900 border-slate-700 hover:bg-slate-800 text-emerald-400 gap-1.5 text-xs"
-              title="Exportar Oferta y Análisis de Margen a Excel (.xlsx)"
-            >
-              <FileSpreadsheet className="h-3.5 w-3.5" /> Excel
+            <Button variant="outline" size="sm" onClick={handleExportExcel} className="gap-1.5 text-xs">
+              <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" /> Excel
             </Button>
 
-            <Button
-              size="sm"
-              onClick={handleDownloadPDF}
-              className="bg-emerald-600 hover:bg-emerald-500 text-white font-bold gap-1.5 text-xs shadow-lg shadow-emerald-950"
-            >
-              <FileDown className="h-3.5 w-3.5" /> Descargar PDF
+            <Button size="sm" onClick={() => handleDownloadPDF()} className="gap-1.5 text-xs font-bold">
+              <FileDown className="h-3.5 w-3.5" /> Descargar PDF Formal
             </Button>
 
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={printQuote}
-              className="bg-slate-900 border-slate-700 hover:bg-slate-800 text-slate-200 gap-1.5 text-xs"
-            >
+            <Button variant="outline" size="sm" onClick={() => window.print()} className="gap-1.5 text-xs">
               <Printer className="h-3.5 w-3.5" /> Imprimir
             </Button>
 
             <Button
               size="sm"
+              variant="secondary"
               disabled={isConvertingToProject}
               onClick={handleConvertToProject}
-              className="bg-gradient-to-r from-teal-600 to-blue-600 hover:from-teal-500 hover:to-blue-500 text-white font-bold gap-1.5 text-xs shadow-lg"
-              title="Crear Proyecto Institucional directamente con los productos y precios finales de esta cotización"
+              className="gap-1.5 text-xs font-bold border border-emerald-500/30 bg-emerald-600/15 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-600/25"
+              title="Crear Proyecto Institucional con los productos y precios finales de esta cotización"
             >
-              {isConvertingToProject ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Briefcase className="h-3.5 w-3.5" />}
-              Convertir en Proyecto
+              {isConvertingToProject ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Briefcase className="h-3.5 w-3.5" />
+              )}
+              Convertir a Proyecto
             </Button>
           </div>
         </div>
 
-        {/* ENCABEZADO IMPRESO (SOLO VISIBLE AL IMPRIMIR) */}
-        <div className="hidden print:block mb-6 border-b-2 border-slate-900 pb-4 text-slate-900">
-          <div className="flex justify-between items-start">
-            <div>
-              <h1 className="text-2xl font-black text-slate-900 uppercase tracking-wide">PINTURAS TECNICOLOR</h1>
-              <p className="text-xs text-slate-600 font-semibold">División Institucional y Proyectos Especiales</p>
-              <p className="text-xs text-slate-600">San Salvador, El Salvador</p>
-            </div>
-            <div className="text-right">
-              <span className="inline-block px-3 py-1 bg-slate-900 text-white font-bold text-sm rounded">
-                COTIZACIÓN FORMAL
-              </span>
-              <p className="text-sm font-black text-slate-900 mt-1.5 font-mono">{quoteNumber}</p>
-              <p className="text-xs text-slate-600">Fecha: {new Date(quoteDate).toLocaleDateString()}</p>
-            </div>
-          </div>
-        </div>
+        {/* NAVEGACIÓN PRINCIPAL EN PESTAÑAS (IGUAL QUE EL RESTO DEL SISTEMA) */}
+        <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as any)} className="space-y-5">
+          <TabsList className="grid w-full max-w-2xl grid-cols-3 print:hidden">
+            <TabsTrigger value="builder" className="gap-2 text-xs font-semibold">
+              <Calculator className="h-4 w-4" />
+              Cotizador ({items.length})
+            </TabsTrigger>
+            <TabsTrigger value="catalog" className="gap-2 text-xs font-semibold">
+              <Package className="h-4 w-4" />
+              Listado de Productos ({catalogProducts.length})
+            </TabsTrigger>
+            <TabsTrigger value="history" className="gap-2 text-xs font-semibold">
+              <FolderOpen className="h-4 w-4" />
+              Historial ({savedQuotes.length})
+            </TabsTrigger>
+          </TabsList>
 
-        {/* DATOS DEL CLIENTE / INSTITUCIÓN */}
-        <Card className="bg-slate-900 border-slate-800 shadow-xl print:border print:border-slate-300 print:shadow-none print:bg-white print:mb-4">
-          <CardHeader className="p-4 pb-2 border-b border-slate-800/60 flex flex-row items-center justify-between print:hidden">
-            <CardTitle className="text-sm font-bold text-slate-200 flex items-center gap-2">
-              <Building2 className="h-4 w-4 text-emerald-400" />
-              Datos de la Institución, Proceso y Condiciones Comerciales
-            </CardTitle>
-            <div className="flex items-center gap-2">
-              {customers.length > 0 && (
-                <Select onValueChange={(val) => setInstitution(val)}>
-                  <SelectTrigger className="h-7 text-[11px] bg-slate-950 border-slate-700 text-slate-300 w-[210px]">
-                    <SelectValue placeholder="Elegir cliente del directorio..." />
-                  </SelectTrigger>
-                  <SelectContent className="bg-slate-900 border-slate-800 text-slate-200">
-                    {customers.map(c => (
-                      <SelectItem key={c.id} value={c.name} className="text-xs">
-                        {c.name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              )}
-              <Select value={quoteStatus} onValueChange={(v: any) => setQuoteStatus(v)}>
-                <SelectTrigger className="h-7 text-[11px] bg-slate-950 border-slate-700 text-slate-200 w-[130px]">
-                  <SelectValue placeholder="Estado" />
-                </SelectTrigger>
-                <SelectContent className="bg-slate-900 border-slate-800 text-slate-200">
-                  <SelectItem value="Borrador" className="text-xs">Borrador</SelectItem>
-                  <SelectItem value="Enviada" className="text-xs">Enviada</SelectItem>
-                  <SelectItem value="Aprobada" className="text-xs">Aprobada / OC</SelectItem>
-                  <SelectItem value="Rechazada" className="text-xs">Rechazada</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-          </CardHeader>
-          <CardContent className="p-4 grid grid-cols-1 md:grid-cols-4 gap-3.5 print:p-3 print:grid-cols-3">
-            <div className="space-y-1 md:col-span-2">
-              <Label className="text-[11px] text-slate-400 font-semibold flex items-center gap-1.5 print:text-slate-700">
-                <Building2 className="h-3 w-3 text-slate-500 print:hidden" />
-                Institución / Cliente
-              </Label>
-              <Input
-                value={institution}
-                onChange={e => setInstitution(e.target.value)}
-                placeholder="Ej. Ministerio de Salud / Alcaldía / Hospital"
-                className="bg-slate-950 border-slate-700 text-white text-xs h-8 focus-visible:ring-emerald-500 font-medium print:bg-transparent print:border-none print:text-black print:font-bold print:p-0 print:h-auto"
-              />
-            </div>
-
-            <div className="space-y-1">
-              <Label className="text-[11px] text-slate-400 font-semibold flex items-center gap-1.5 print:text-slate-700">
-                <User className="h-3 w-3 text-slate-500 print:hidden" />
-                Atención / Contacto (UACI)
-              </Label>
-              <Input
-                value={contactName}
-                onChange={e => setContactName(e.target.value)}
-                placeholder="Ej. Lic. Roberto Morales"
-                className="bg-slate-950 border-slate-700 text-white text-xs h-8 focus-visible:ring-emerald-500 font-medium print:bg-transparent print:border-none print:text-black print:p-0 print:h-auto"
-              />
-            </div>
-
-            <div className="space-y-1">
-              <Label className="text-[11px] text-slate-400 font-semibold flex items-center gap-1.5 print:text-slate-700">
-                <FileText className="h-3 w-3 text-slate-500 print:hidden" />
-                N° Proceso / Libre Gestión / OC
-              </Label>
-              <Input
-                value={referenceProcess}
-                onChange={e => setReferenceProcess(e.target.value)}
-                placeholder="Ej. LG-015/2026"
-                className="bg-slate-950 border-slate-700 text-white text-xs h-8 font-mono focus-visible:ring-emerald-500 print:bg-transparent print:border-none print:text-black print:p-0 print:h-auto"
-              />
-            </div>
-
-            <div className="space-y-1">
-              <Label className="text-[11px] text-slate-400 font-semibold flex items-center gap-1.5 print:text-slate-700">
-                <Calendar className="h-3 w-3 text-slate-500 print:hidden" />
-                Validez de Oferta
-              </Label>
-              <Input
-                value={validityDays}
-                onChange={e => setValidityDays(e.target.value)}
-                placeholder="Ej. 30 días calendario"
-                className="bg-slate-950 border-slate-700 text-white text-xs h-8 focus-visible:ring-emerald-500 print:bg-transparent print:border-none print:text-black print:p-0 print:h-auto"
-              />
-            </div>
-
-            <div className="space-y-1">
-              <Label className="text-[11px] text-slate-400 font-semibold flex items-center gap-1.5 print:text-slate-700">
-                <Clock className="h-3 w-3 text-slate-500 print:hidden" />
-                Tiempo de Entrega
-              </Label>
-              <Input
-                value={deliveryTime}
-                onChange={e => setDeliveryTime(e.target.value)}
-                placeholder="Ej. 5 días hábiles"
-                className="bg-slate-950 border-slate-700 text-white text-xs h-8 focus-visible:ring-emerald-500 print:bg-transparent print:border-none print:text-black print:p-0 print:h-auto"
-              />
-            </div>
-
-            <div className="space-y-1">
-              <Label className="text-[11px] text-slate-400 font-semibold flex items-center gap-1.5 print:text-slate-700">
-                <DollarSign className="h-3 w-3 text-slate-500 print:hidden" />
-                Condiciones de Pago
-              </Label>
-              <Input
-                value={paymentTerms}
-                onChange={e => setPaymentTerms(e.target.value)}
-                placeholder="Ej. Crédito 30 días / Quedan"
-                className="bg-slate-950 border-slate-700 text-white text-xs h-8 focus-visible:ring-emerald-500 print:bg-transparent print:border-none print:text-black print:p-0 print:h-auto"
-              />
-            </div>
-
-            <div className="space-y-1">
-              <Label className="text-[11px] text-slate-400 font-semibold flex items-center gap-1.5 print:text-slate-700">
-                <MapPin className="h-3 w-3 text-slate-500 print:hidden" />
-                Observaciones / Garantía
-              </Label>
-              <Input
-                value={notes}
-                onChange={e => setNotes(e.target.value)}
-                placeholder="Notas comerciales para el cliente..."
-                className="bg-slate-950 border-slate-700 text-white text-xs h-8 focus-visible:ring-emerald-500 print:bg-transparent print:border-none print:text-black print:p-0 print:h-auto"
-              />
-            </div>
-          </CardContent>
-        </Card>
-
-        {/* TABLA DINÁMICA DE COTIZACIÓN */}
-        <Card className="bg-slate-900 border-slate-800 shadow-xl overflow-hidden print:border-none print:shadow-none print:bg-transparent">
-          <CardHeader className="p-4 pb-3 border-b border-slate-800 flex flex-col xl:flex-row xl:items-center justify-between gap-3 print:hidden">
-            <div>
-              <CardTitle className="text-sm font-bold text-slate-200 flex items-center gap-2">
-                <FileSpreadsheet className="h-4 w-4 text-emerald-400" />
-                Detalle de Productos y Matriz de Márgenes
-              </CardTitle>
-              <CardDescription className="text-xs text-slate-400">
-                Las columnas de costos, descuento de fábrica y divisores son de uso interno y se ocultan automáticamente en el PDF / Impresión.
-              </CardDescription>
-            </div>
-
-            {/* BARRA DE HERRAMIENTAS RÁPIDAS Y MASIVAS */}
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="flex items-center gap-1.5 bg-slate-950 px-2.5 py-1 rounded-lg border border-slate-800">
-                <span className="text-[10px] font-bold text-slate-400">% Desc. Fábrica:</span>
-                <Input
-                  type="number"
-                  min="0"
-                  max="90"
-                  value={factoryDiscountPct}
-                  onChange={e => setFactoryDiscountPct(Number(e.target.value) || 0)}
-                  className="h-6 w-14 text-xs text-center font-mono bg-slate-900 border-slate-700 text-emerald-400 font-bold px-1"
-                />
-                <span className="text-[10px] text-slate-500">%</span>
+          {/* ================================================================= */}
+          {/* PESTAÑA 1: COTIZADOR ACTIVO                                       */}
+          {/* ================================================================= */}
+          <TabsContent value="builder" className="space-y-5 mt-0">
+            {/* ENCABEZADO SOLO PARA IMPRESIÓN */}
+            <div className="hidden print:block mb-6 border-b-2 border-slate-900 pb-4 text-slate-900">
+              <div className="flex justify-between items-start">
+                <div>
+                  <h1 className="text-2xl font-black uppercase tracking-wide">{companyProfile.companyName}</h1>
+                  <p className="text-xs text-slate-600 font-semibold">{companyProfile.division}</p>
+                  <p className="text-xs text-slate-600">
+                    {[companyProfile.nit && `NIT: ${companyProfile.nit}`, companyProfile.nrc && `NRC: ${companyProfile.nrc}`, companyProfile.address]
+                      .filter(Boolean)
+                      .join(" • ")}
+                  </p>
+                </div>
+                <div className="text-right">
+                  <span className="inline-block px-3 py-1 bg-slate-900 text-white font-bold text-sm rounded">
+                    COTIZACIÓN FORMAL
+                  </span>
+                  <p className="text-sm font-black mt-1.5 font-mono">{quoteNumber}</p>
+                  <p className="text-xs text-slate-600">Fecha: {new Date(quoteDate).toLocaleDateString("es-SV")}</p>
+                </div>
               </div>
-
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => toggleAllSpecialQuote(true)}
-                className="h-8 text-[11px] bg-slate-950 border-emerald-500/30 text-emerald-400 hover:bg-emerald-950/40"
-                title="Activar Cotización Especial de Fábrica en todos los renglones"
-              >
-                Todo Especial (-{factoryDiscountPct}%)
-              </Button>
-
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => toggleAllSpecialQuote(false)}
-                className="h-8 text-[11px] bg-slate-950 border-slate-700 text-slate-300 hover:bg-slate-800"
-                title="Poner todos los renglones en Venta Institucional Normal"
-              >
-                Todo Normal
-              </Button>
-
-              <Select onValueChange={(v) => applyDivisorToAll(Number(v))}>
-                <SelectTrigger className="h-8 text-[11px] bg-slate-950 border-slate-700 text-slate-200 w-[160px]">
-                  <SelectValue placeholder="Divisor a todos (÷)" />
-                </SelectTrigger>
-                <SelectContent className="bg-slate-900 border-slate-800 text-slate-200">
-                  <SelectItem value="0.90" className="text-xs font-mono">Todos ÷ 0.90 (10%)</SelectItem>
-                  <SelectItem value="0.85" className="text-xs font-mono">Todos ÷ 0.85 (15%)</SelectItem>
-                  <SelectItem value="0.80" className="text-xs font-mono">Todos ÷ 0.80 (20%)</SelectItem>
-                  <SelectItem value="0.79" className="text-xs font-mono">Todos ÷ 0.79 (21%)</SelectItem>
-                  <SelectItem value="0.78" className="text-xs font-mono">Todos ÷ 0.78 (22%)</SelectItem>
-                  <SelectItem value="0.75" className="text-xs font-mono">Todos ÷ 0.75 (25%)</SelectItem>
-                  <SelectItem value="0.70" className="text-xs font-mono">Todos ÷ 0.70 (30%)</SelectItem>
-                </SelectContent>
-              </Select>
-
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => setIsCatalogOpen(true)}
-                className="h-8 text-xs bg-slate-950 border-slate-700 hover:bg-slate-800 text-slate-200 gap-1"
-              >
-                <Package className="h-3.5 w-3.5 text-emerald-400" /> Catálogo ({productCatalog.length})
-              </Button>
-
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => excelFileInputRef.current?.click()}
-                className="h-8 text-xs bg-slate-950 border-slate-700 hover:bg-slate-800 text-slate-300 gap-1"
-                title="Importar filas desde archivo Excel (.xlsx)"
-              >
-                <Upload className="h-3.5 w-3.5" /> Cargar Excel
-              </Button>
-
-              <Button
-                onClick={addItem}
-                size="sm"
-                className="h-8 bg-emerald-600 hover:bg-emerald-500 text-white font-bold gap-1 text-xs shadow-md shadow-emerald-950"
-              >
-                <Plus className="h-3.5 w-3.5" /> Añadir Renglón
-              </Button>
             </div>
-          </CardHeader>
 
-          <CardContent className="p-0">
-            <div className="overflow-x-auto">
-              <Table className="text-xs print:text-slate-900">
-                <TableHeader className="bg-slate-950/90 border-b border-slate-800 text-[10px] uppercase tracking-wider print:bg-slate-100 print:border-slate-400">
-                  <TableRow className="border-slate-800 hover:bg-transparent print:border-slate-400">
-                    <TableHead className="w-[95px] text-slate-400 font-bold print:text-slate-900">Renglón / Cód</TableHead>
-                    <TableHead className="min-w-[230px] text-slate-300 font-bold print:text-slate-900">Descripción del Producto</TableHead>
-                    <TableHead className="w-[115px] text-center text-slate-300 font-bold print:text-slate-900">Presentación</TableHead>
-                    <TableHead className="w-[110px] text-right text-slate-300 font-bold print:hidden">Costo Lista (c/IVA)</TableHead>
-                    <TableHead className="w-[105px] text-right text-slate-300 font-bold print:hidden">Precio Público</TableHead>
-                    <TableHead className="w-[95px] text-center text-slate-300 font-bold print:hidden">Margen Púb.</TableHead>
-                    <TableHead className="w-[110px] text-center text-slate-300 font-bold print:hidden">¿Cot. Especial?</TableHead>
-                    <TableHead className="w-[155px] text-center text-slate-300 font-bold print:hidden">Divisor (÷)</TableHead>
-                    <TableHead className="w-[110px] text-right text-emerald-400 font-black print:text-slate-900">P. Unitario ($)</TableHead>
-                    <TableHead className="w-[80px] text-right text-slate-300 font-bold print:text-slate-900">Cant.</TableHead>
-                    <TableHead className="w-[115px] text-right text-emerald-400 font-black print:text-slate-900">Subtotal ($)</TableHead>
-                    <TableHead className="w-[95px] text-right text-teal-400 font-bold print:hidden">Utilidad ($)</TableHead>
-                    <TableHead className="w-[68px] text-center text-slate-400 print:hidden">Acción</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody className="divide-y divide-slate-800/60 print:divide-slate-300">
-                  {calculatedItems.map(({ item, calcs }, index) => {
-                    const divisorOptions = item.isSpecialQuote ? DIVISORES_ESPECIALES : DIVISORES_NORMALES
+            {/* KPIs SUPERIORES (MISMO ESTILO QUE GESTIÓN INSTITUCIONAL) */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 print:hidden">
+              <Card className="border-l-4 border-l-primary shadow-sm">
+                <CardHeader className="p-4 pb-1">
+                  <CardDescription className="text-[11px] uppercase font-bold flex items-center justify-between">
+                    <span>Total Oferta (IVA 13% Inc.)</span>
+                    <DollarSign className="h-4 w-4 text-primary" />
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="p-4 pt-1">
+                  <div className="text-2xl font-black font-mono text-foreground">
+                    ${totals.totalCotizado.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </div>
+                  <p className="text-[11px] text-muted-foreground mt-1">
+                    {applyRetention1Pct
+                      ? `Líquido (-1% Ret.): $${totals.liquidoRecibir.toFixed(2)}`
+                      : `Base: $${totals.subtotalSinIva.toFixed(2)} + IVA: $${totals.iva13.toFixed(2)}`}
+                  </p>
+                </CardContent>
+              </Card>
 
-                    return (
-                      <TableRow 
-                        key={item.id} 
-                        className="hover:bg-slate-800/40 transition-colors border-slate-800/70 print:border-slate-300"
-                      >
-                        {/* 1. RENGLÓN / CÓDIGO */}
-                        <TableCell className="p-1.5">
-                          <Input
-                            value={item.code || ""}
-                            onChange={e => updateItem(item.id, { code: e.target.value })}
-                            placeholder={`Renglón ${index + 1}`}
-                            className="bg-slate-950/70 border-slate-800 text-slate-200 text-[11px] h-8 font-mono font-bold focus-visible:ring-emerald-500 print:bg-transparent print:border-none print:text-slate-900 print:p-0"
-                          />
-                        </TableCell>
+              <Card className="border-l-4 border-l-blue-500 shadow-sm">
+                <CardHeader className="p-4 pb-1">
+                  <CardDescription className="text-[11px] uppercase font-bold flex items-center justify-between">
+                    <span>Costo Proyectado</span>
+                    <TrendingUp className="h-4 w-4 text-blue-500" />
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="p-4 pt-1">
+                  <div className="text-2xl font-black font-mono text-foreground">
+                    ${totals.costoTotal.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </div>
+                  <p className="text-[11px] text-muted-foreground mt-1">
+                    Costo directo ({totals.tightItemsCount} exento(s) por margen ajustado)
+                  </p>
+                </CardContent>
+              </Card>
 
-                        {/* 2. DESCRIPCIÓN */}
-                        <TableCell className="p-1.5">
-                          <Input
-                            list="paint-catalog-list"
-                            value={item.description}
-                            onChange={e => {
-                              const val = e.target.value
-                              const found = productCatalog.find(p => p.description.toLowerCase() === val.toLowerCase())
-                              if (found && item.costoLista === 0) {
-                                updateItem(item.id, {
-                                  description: val,
-                                  unit: found.unit || item.unit,
-                                  costoLista: found.suggestedPrice,
-                                })
-                              } else {
-                                updateItem(item.id, { description: val })
-                              }
-                            }}
-                            placeholder="Descripción técnica de la pintura o suministro..."
-                            className="bg-slate-950/70 border-slate-800 text-slate-100 text-xs h-8 focus-visible:ring-emerald-500 font-medium print:bg-transparent print:border-none print:text-slate-900 print:font-bold print:p-0"
-                          />
-                          {item.isSpecialQuote && (
-                            <div className="flex items-center gap-1.5 mt-1 print:hidden">
-                              <Badge className="bg-emerald-500/10 text-emerald-400 border-emerald-500/20 text-[9px] font-mono py-0 px-1.5">
-                                Costo Real Fábrica: ${calcs.costoReal.toFixed(2)} (-{factoryDiscountPct}%)
-                              </Badge>
-                            </div>
+              <Card className="border-l-4 border-l-emerald-500 shadow-sm">
+                <CardHeader className="p-4 pb-1">
+                  <CardDescription className="text-[11px] uppercase font-bold flex items-center justify-between">
+                    <span>Utilidad Bruta</span>
+                    <Sparkles className="h-4 w-4 text-emerald-500" />
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="p-4 pt-1">
+                  <div className="text-2xl font-black font-mono text-emerald-600 dark:text-emerald-400">
+                    +${totals.utilidadBruta.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </div>
+                  <p className="text-[11px] text-muted-foreground mt-1">
+                    Ganancia bruta estimada en la oferta
+                  </p>
+                </CardContent>
+              </Card>
+
+              <Card
+                className={cn(
+                  "border-l-4 shadow-sm",
+                  totals.margenRealPct >= 20
+                    ? "border-l-emerald-500"
+                    : totals.margenRealPct >= 14
+                    ? "border-l-amber-500"
+                    : "border-l-rose-500"
+                )}
+              >
+                <CardHeader className="p-4 pb-1">
+                  <CardDescription className="text-[11px] uppercase font-bold flex items-center justify-between">
+                    <span>Margen Real Ponderado</span>
+                    <Percent className="h-4 w-4 text-primary" />
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="p-4 pt-1">
+                  <div className="flex items-baseline gap-2">
+                    <span
+                      className={cn(
+                        "text-2xl font-black font-mono",
+                        totals.margenRealPct >= 18
+                          ? "text-emerald-600 dark:text-emerald-400"
+                          : totals.margenRealPct >= 12
+                          ? "text-amber-600 dark:text-amber-400"
+                          : "text-rose-600 dark:text-rose-400"
+                      )}
+                    >
+                      {totals.margenRealPct.toFixed(1)}%
+                    </span>
+                    <Badge variant="secondary" className="text-[10px]">
+                      {totals.manualItemsCount} manual(es)
+                    </Badge>
+                  </div>
+                  <p className="text-[11px] text-muted-foreground mt-1">
+                    Rentabilidad neta sobre el total cotizado
+                  </p>
+                </CardContent>
+              </Card>
+            </div>
+
+            {/* DATOS DEL CLIENTE / INSTITUCIÓN */}
+            <Card className="shadow-sm print:shadow-none print:border-slate-300">
+              <CardHeader className="p-4 pb-3 border-b flex flex-col sm:flex-row sm:items-center justify-between gap-2 print:hidden">
+                <div>
+                  <CardTitle className="text-sm font-bold flex items-center gap-2">
+                    <Building2 className="h-4 w-4 text-primary" />
+                    Datos del Cliente / Institución y Condiciones Comerciales
+                  </CardTitle>
+                </div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  {customers.length > 0 && (
+                    <Select onValueChange={(val) => setInstitution(val)}>
+                      <SelectTrigger className="h-8 text-xs w-[220px]">
+                        <SelectValue placeholder="Elegir cliente guardado..." />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {customers.map((c) => (
+                          <SelectItem key={c.id} value={c.name} className="text-xs">
+                            {c.name}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  )}
+                  <Select value={quoteStatus} onValueChange={(v: any) => setQuoteStatus(v)}>
+                    <SelectTrigger className="h-8 text-xs w-[135px]">
+                      <SelectValue placeholder="Estado" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="Borrador" className="text-xs">Borrador</SelectItem>
+                      <SelectItem value="Enviada" className="text-xs">Enviada</SelectItem>
+                      <SelectItem value="Aprobada" className="text-xs">Aprobada / OC</SelectItem>
+                      <SelectItem value="Rechazada" className="text-xs">Rechazada</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+              </CardHeader>
+              <CardContent className="p-4 grid grid-cols-1 md:grid-cols-4 gap-3.5 print:p-3 print:grid-cols-3">
+                <div className="space-y-1 md:col-span-2">
+                  <Label className="text-[11px] font-semibold text-muted-foreground flex items-center gap-1.5">
+                    <Building2 className="h-3 w-3 print:hidden" /> Institución / Cliente
+                  </Label>
+                  <Input
+                    value={institution}
+                    onChange={(e) => setInstitution(e.target.value)}
+                    placeholder="Ej. Ministerio de Salud / Hospital Nacional / Alcaldía"
+                    className="h-8 text-xs font-medium print:border-none print:p-0"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-[11px] font-semibold text-muted-foreground flex items-center gap-1.5">
+                    <User className="h-3 w-3 print:hidden" /> Atención / Contacto (UACI)
+                  </Label>
+                  <Input
+                    value={contactName}
+                    onChange={(e) => setContactName(e.target.value)}
+                    placeholder="Ej. Lic. Roberto Morales"
+                    className="h-8 text-xs print:border-none print:p-0"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-[11px] font-semibold text-muted-foreground flex items-center gap-1.5">
+                    <FileText className="h-3 w-3 print:hidden" /> N° Proceso / Libre Gestión
+                  </Label>
+                  <Input
+                    value={referenceProcess}
+                    onChange={(e) => setReferenceProcess(e.target.value)}
+                    placeholder="Ej. LG-015/2026"
+                    className="h-8 text-xs font-mono print:border-none print:p-0"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-[11px] font-semibold text-muted-foreground flex items-center gap-1.5">
+                    <Calendar className="h-3 w-3 print:hidden" /> Fecha / Validez
+                  </Label>
+                  <div className="flex gap-1.5">
+                    <Input
+                      type="date"
+                      value={quoteDate}
+                      onChange={(e) => setQuoteDate(e.target.value)}
+                      className="h-8 text-xs w-[125px] print:hidden"
+                    />
+                    <Input
+                      value={validityDays}
+                      onChange={(e) => setValidityDays(e.target.value)}
+                      placeholder="30 días"
+                      className="h-8 text-xs flex-1 print:border-none print:p-0"
+                    />
+                  </div>
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-[11px] font-semibold text-muted-foreground flex items-center gap-1.5">
+                    <Clock className="h-3 w-3 print:hidden" /> Tiempo de Entrega
+                  </Label>
+                  <Input
+                    value={deliveryTime}
+                    onChange={(e) => setDeliveryTime(e.target.value)}
+                    placeholder="Ej. 5 días hábiles"
+                    className="h-8 text-xs print:border-none print:p-0"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-[11px] font-semibold text-muted-foreground flex items-center gap-1.5">
+                    <DollarSign className="h-3 w-3 print:hidden" /> Condiciones de Pago
+                  </Label>
+                  <Input
+                    value={paymentTerms}
+                    onChange={(e) => setPaymentTerms(e.target.value)}
+                    placeholder="Ej. Crédito 30 días / Quedan"
+                    className="h-8 text-xs print:border-none print:p-0"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-[11px] font-semibold text-muted-foreground flex items-center gap-1.5">
+                    <MapPin className="h-3 w-3 print:hidden" /> Observaciones / Garantía
+                  </Label>
+                  <Input
+                    value={notes}
+                    onChange={(e) => setNotes(e.target.value)}
+                    placeholder="Notas comerciales para el PDF..."
+                    className="h-8 text-xs print:border-none print:p-0"
+                  />
+                </div>
+              </CardContent>
+            </Card>
+
+            {/* PANEL DE REGLAS DE MARGEN Y PROTECCIÓN DE MARGEN AJUSTADO */}
+            <Card className="shadow-sm border-primary/20 bg-primary/[0.02] print:hidden">
+              <CardContent className="p-4 space-y-3">
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                  <div className="flex items-center gap-2">
+                    <SlidersHorizontal className="h-4 w-4 text-primary" />
+                    <span className="text-xs font-bold uppercase tracking-wider text-foreground">
+                      Reglas Automáticas de Margen y Protección de Productos Ajustados
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-2 bg-amber-500/10 border border-amber-500/30 rounded-lg px-3 py-1.5">
+                    <Switch
+                      checked={protectTightMargin}
+                      onCheckedChange={setProtectTightMargin}
+                      className="scale-90"
+                    />
+                    <ShieldAlert className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                    <span className="text-[11px] font-semibold text-foreground">
+                      No aplicar reglas estándar si Margen Público &lt;
+                    </span>
+                    <Input
+                      type="number"
+                      min="1"
+                      max="60"
+                      value={tightMarginThresholdPct}
+                      onChange={(e) => setTightMarginThresholdPct(Number(e.target.value) || 0)}
+                      className="h-6 w-14 text-xs text-center font-mono font-bold px-1 bg-background"
+                    />
+                    <span className="text-[11px] font-bold text-amber-600 dark:text-amber-400">%</span>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3 pt-1">
+                  <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg border bg-card">
+                    <div>
+                      <p className="text-[11px] font-bold text-foreground">Margen Auto Normal</p>
+                      <p className="text-[10px] text-muted-foreground font-mono">
+                        Divisor equiv.: ÷ {marginToDivisor(autoNormalMarginPct).toFixed(2)}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <Input
+                        type="number"
+                        step="0.5"
+                        min="0"
+                        max="80"
+                        value={autoNormalMarginPct}
+                        onChange={(e) => setAutoNormalMarginPct(clampMargin(Number(e.target.value)))}
+                        className="h-7 w-16 text-xs text-right font-mono font-bold"
+                      />
+                      <span className="text-xs font-bold text-muted-foreground">%</span>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg border bg-card">
+                    <div>
+                      <p className="text-[11px] font-bold text-foreground">Desc. Especial Fábrica</p>
+                      <p className="text-[10px] text-muted-foreground">Se resta al Costo Lista</p>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <Input
+                        type="number"
+                        step="0.5"
+                        min="0"
+                        max="80"
+                        value={factoryDiscountPct}
+                        onChange={(e) => setFactoryDiscountPct(Math.max(0, Math.min(90, Number(e.target.value) || 0)))}
+                        className="h-7 w-16 text-xs text-right font-mono font-bold text-emerald-600 dark:text-emerald-400"
+                      />
+                      <span className="text-xs font-bold text-muted-foreground">%</span>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg border bg-card">
+                    <div>
+                      <p className="text-[11px] font-bold text-foreground">Margen Auto Especial</p>
+                      <p className="text-[10px] text-muted-foreground font-mono">
+                        Divisor equiv.: ÷ {marginToDivisor(autoSpecialMarginPct).toFixed(2)}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <Input
+                        type="number"
+                        step="0.5"
+                        min="0"
+                        max="80"
+                        value={autoSpecialMarginPct}
+                        onChange={(e) => setAutoSpecialMarginPct(clampMargin(Number(e.target.value)))}
+                        className="h-7 w-16 text-xs text-right font-mono font-bold text-primary"
+                      />
+                      <span className="text-xs font-bold text-muted-foreground">%</span>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-1.5 p-2.5 rounded-lg border bg-card flex-wrap">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => toggleAllSpecialQuote(true)}
+                      className="h-7 text-[10px] font-bold flex-1 border-emerald-500/30 text-emerald-600 dark:text-emerald-400"
+                    >
+                      Todo Esp. (-{factoryDiscountPct}%)
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => toggleAllSpecialQuote(false)}
+                      className="h-7 text-[10px] font-semibold flex-1"
+                    >
+                      Todo Normal
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={resetAllToAuto}
+                      className="h-7 text-[10px] px-2 text-muted-foreground"
+                      title="Restaurar todas las filas a Modo Automático"
+                    >
+                      <RefreshCw className="h-3 w-3" />
+                    </Button>
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
+
+            {/* BUSCADOR RÁPIDO DEL CATÁLOGO + TABLA DE COTIZACIÓN */}
+            <Card className="shadow-sm overflow-hidden print:border-none print:shadow-none">
+              <CardHeader className="p-4 pb-3 border-b space-y-3 print:hidden">
+                <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+                  <div>
+                    <CardTitle className="text-sm font-bold flex items-center gap-2">
+                      <FileSpreadsheet className="h-4 w-4 text-primary" />
+                      Detalle de Productos y Matriz de Márgenes
+                    </CardTitle>
+                    <CardDescription className="text-xs">
+                      En cada fila puedes escribir el <strong>% de margen manual</strong> o dejarlo en <strong>Automático</strong>. Los costos internos no salen en el PDF.
+                    </CardDescription>
+                  </div>
+
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <Select onValueChange={(v) => applyMarginPctToEligible(Number(v))}>
+                      <SelectTrigger className="h-8 text-xs w-[180px]">
+                        <SelectValue placeholder="Aplicar % manual a elegibles" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="10" className="text-xs font-mono">10% (÷ 0.90)</SelectItem>
+                        <SelectItem value="12" className="text-xs font-mono">12% (÷ 0.88)</SelectItem>
+                        <SelectItem value="15" className="text-xs font-mono">15% (÷ 0.85)</SelectItem>
+                        <SelectItem value="18" className="text-xs font-mono">18% (÷ 0.82)</SelectItem>
+                        <SelectItem value="20" className="text-xs font-mono">20% (÷ 0.80)</SelectItem>
+                        <SelectItem value="21" className="text-xs font-mono">21% (÷ 0.79)</SelectItem>
+                        <SelectItem value="25" className="text-xs font-mono">25% (÷ 0.75)</SelectItem>
+                        <SelectItem value="30" className="text-xs font-mono">30% (÷ 0.70)</SelectItem>
+                      </SelectContent>
+                    </Select>
+
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => excelFileInputRef.current?.click()}
+                      className="h-8 text-xs gap-1"
+                    >
+                      <Upload className="h-3.5 w-3.5" /> Cargar Excel
+                    </Button>
+
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setActiveTab("catalog")}
+                      className="h-8 text-xs gap-1"
+                    >
+                      <Package className="h-3.5 w-3.5 text-primary" /> Ver Listado ({catalogProducts.length})
+                    </Button>
+
+                    <Button onClick={addBlankItem} size="sm" className="h-8 text-xs font-bold gap-1">
+                      <Plus className="h-3.5 w-3.5" /> Nuevo Renglón
+                    </Button>
+                  </div>
+                </div>
+
+                {/* Buscador instantáneo del Catálogo para agregar productos con 1 clic */}
+                <div className="relative">
+                  <Search className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
+                  <Input
+                    value={quickAddQuery}
+                    onFocus={() => setIsQuickAddFocused(true)}
+                    onBlur={() => setTimeout(() => setIsQuickAddFocused(false), 180)}
+                    onChange={(e) => setQuickAddQuery(e.target.value)}
+                    placeholder="🔎 Buscar producto en tu Listado / Catálogo por código o nombre para agregarlo con 1 clic..."
+                    className="pl-9 h-9 text-xs bg-muted/30"
+                  />
+                  {isQuickAddFocused && (
+                    <div className="absolute z-30 left-0 right-0 mt-1 rounded-xl border bg-popover text-popover-foreground shadow-xl overflow-hidden">
+                      <div className="px-3 py-1.5 bg-muted/50 border-b flex items-center justify-between text-[10px] font-bold uppercase text-muted-foreground">
+                        <span>Resultados del Catálogo ({filteredQuickAdd.length})</span>
+                        <button
+                          type="button"
+                          onMouseDown={() => openCreateCatalogModal()}
+                          className="text-primary hover:underline flex items-center gap-1"
+                        >
+                          <Plus className="h-3 w-3" /> Crear producto nuevo en catálogo
+                        </button>
+                      </div>
+                      <div className="max-h-[260px] overflow-y-auto divide-y">
+                        {filteredQuickAdd.length === 0 ? (
+                          <div className="p-4 text-center text-xs text-muted-foreground">
+                            No hay coincidencias. Puedes agregar el producto en la pestaña{" "}
+                            <strong>Listado de Productos</strong>.
+                          </div>
+                        ) : (
+                          filteredQuickAdd.map((prod, idx) => {
+                            const pubMargin =
+                              prod.precioPublico > 0 && prod.costoLista > 0
+                                ? (1 - prod.costoLista / prod.precioPublico) * 100
+                                : null
+                            const tight =
+                              prod.isTightMargin || (pubMargin !== null && pubMargin < tightMarginThresholdPct)
+                            return (
+                              <button
+                                key={`${prod.code}-${idx}`}
+                                type="button"
+                                onMouseDown={() => addCatalogProductToQuote(prod)}
+                                className="w-full text-left px-3 py-2 hover:bg-accent/70 transition-colors flex items-center justify-between gap-3"
+                              >
+                                <div className="min-w-0">
+                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                    <Badge variant="outline" className="text-[9px] font-mono py-0">
+                                      {prod.code}
+                                    </Badge>
+                                    <span className="text-xs font-semibold text-foreground truncate">
+                                      {prod.description}
+                                    </span>
+                                    {tight && (
+                                      <Badge
+                                        variant="outline"
+                                        className="text-[9px] py-0 border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-400"
+                                      >
+                                        Margen Ajustado
+                                      </Badge>
+                                    )}
+                                  </div>
+                                  <p className="text-[10px] text-muted-foreground mt-0.5">
+                                    {prod.unit} • {prod.sourceLabel}
+                                    {pubMargin !== null ? ` • Margen Púb.: ${pubMargin.toFixed(1)}%` : ""}
+                                  </p>
+                                </div>
+                                <div className="text-right font-mono shrink-0">
+                                  <div className="text-[11px] font-bold text-foreground">
+                                    Costo: ${prod.costoLista.toFixed(2)}
+                                  </div>
+                                  {prod.precioPublico > 0 && (
+                                    <div className="text-[10px] text-muted-foreground">
+                                      Púb.: ${prod.precioPublico.toFixed(2)}
+                                    </div>
+                                  )}
+                                </div>
+                              </button>
+                            )
+                          })
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </CardHeader>
+
+              <CardContent className="p-0">
+                <div className="overflow-x-auto">
+                  <Table className="text-xs">
+                    <TableHeader className="bg-muted/60 text-[10px] uppercase tracking-wider">
+                      <TableRow>
+                        <TableHead className="w-[88px] font-bold">Renglón</TableHead>
+                        <TableHead className="min-w-[235px] font-bold">Descripción del Producto</TableHead>
+                        <TableHead className="w-[105px] text-center font-bold">Unidad</TableHead>
+                        <TableHead className="w-[102px] text-right font-bold print:hidden">Costo Lista</TableHead>
+                        <TableHead className="w-[102px] text-right font-bold print:hidden">P. Público</TableHead>
+                        <TableHead className="w-[90px] text-center font-bold print:hidden">Margen Púb.</TableHead>
+                        <TableHead className="w-[95px] text-center font-bold print:hidden">Cot. Esp.</TableHead>
+                        <TableHead className="w-[165px] text-center font-bold print:hidden">
+                          Modo y % Margen
+                        </TableHead>
+                        <TableHead className="w-[100px] text-right font-bold text-primary print:text-slate-900">
+                          P. Unit. ($)
+                        </TableHead>
+                        <TableHead className="w-[74px] text-right font-bold">Cant.</TableHead>
+                        <TableHead className="w-[108px] text-right font-bold text-primary print:text-slate-900">
+                          Subtotal ($)
+                        </TableHead>
+                        <TableHead className="w-[92px] text-right font-bold text-emerald-600 dark:text-emerald-400 print:hidden">
+                          Utilidad
+                        </TableHead>
+                        <TableHead className="w-[96px] text-center print:hidden">Acciones</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {calculatedItems.map(({ item, calcs }, index) => (
+                        <TableRow
+                          key={item.id}
+                          className={cn(
+                            "transition-colors",
+                            calcs.isRuleExempt && "bg-amber-500/[0.04] hover:bg-amber-500/[0.08]"
                           )}
-                        </TableCell>
-
-                        {/* 3. PRESENTACIÓN / UNIDAD */}
-                        <TableCell className="p-1.5 text-center">
-                          <Input
-                            value={item.unit || ""}
-                            onChange={e => updateItem(item.id, { unit: e.target.value })}
-                            placeholder="Cubeta 5 Gal"
-                            className="bg-slate-950/70 border-slate-800 text-slate-200 text-[11px] h-8 text-center focus-visible:ring-emerald-500 print:bg-transparent print:border-none print:text-slate-900 print:p-0"
-                          />
-                        </TableCell>
-
-                        {/* 4. COSTO LISTA CON IVA */}
-                        <TableCell className="p-1.5 text-right font-mono print:hidden">
-                          <div className="relative">
-                            <span className="absolute left-2 top-2 text-[10px] text-slate-500">$</span>
+                        >
+                          {/* 1. Renglón / Código */}
+                          <TableCell className="p-1.5 align-top">
                             <Input
-                              type="number"
-                              step="0.01"
-                              value={item.costoLista || ""}
-                              onChange={e => updateItem(item.id, { costoLista: Number(e.target.value) })}
-                              placeholder="0.00"
-                              className="bg-slate-950/70 border-slate-800 text-slate-200 text-xs h-8 pl-5 text-right font-mono focus-visible:ring-emerald-500 font-semibold"
+                              value={item.code || ""}
+                              onChange={(e) => updateItem(item.id, { code: e.target.value })}
+                              placeholder={`R-${index + 1}`}
+                              className="h-8 text-[11px] font-mono font-semibold print:border-none print:p-0"
                             />
-                          </div>
-                        </TableCell>
+                          </TableCell>
 
-                        {/* 5. PRECIO PÚBLICO */}
-                        <TableCell className="p-1.5 text-right font-mono print:hidden">
-                          <div className="relative">
-                            <span className="absolute left-2 top-2 text-[10px] text-slate-500">$</span>
+                          {/* 2. Descripción + Badges de Estado / Regla */}
+                          <TableCell className="p-1.5 align-top">
                             <Input
-                              type="number"
-                              step="0.01"
-                              value={item.precioPublico || ""}
-                              onChange={e => updateItem(item.id, { precioPublico: Number(e.target.value) })}
-                              placeholder="0.00"
-                              className="bg-slate-950/70 border-slate-800 text-slate-200 text-xs h-8 pl-5 text-right font-mono focus-visible:ring-emerald-500 font-semibold"
+                              value={item.description}
+                              onChange={(e) => updateItem(item.id, { description: e.target.value })}
+                              placeholder="Descripción técnica del producto..."
+                              className="h-8 text-xs font-medium print:border-none print:p-0 print:font-bold"
                             />
-                          </div>
-                        </TableCell>
+                            <div className="flex items-center gap-1.5 flex-wrap mt-1 print:hidden">
+                              {calcs.isRuleExempt && (
+                                <Badge
+                                  variant="outline"
+                                  className="text-[9px] py-0 px-1.5 border-amber-500/50 bg-amber-500/10 text-amber-700 dark:text-amber-300 font-semibold gap-1"
+                                  title="Este producto tiene margen ajustado y está exento de las reglas automáticas estándar"
+                                >
+                                  <ShieldAlert className="h-2.5 w-2.5" />
+                                  Margen Ajustado · Regla Exenta
+                                </Badge>
+                              )}
+                              {calcs.appliesSpecialDiscount && (
+                                <Badge
+                                  variant="outline"
+                                  className="text-[9px] py-0 px-1.5 border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 font-mono"
+                                >
+                                  Costo Esp.: ${calcs.costoReal.toFixed(2)} (-{factoryDiscountPct}%)
+                                </Badge>
+                              )}
+                              {calcs.exceedsPublicPrice && (
+                                <Badge
+                                  variant="outline"
+                                  className="text-[9px] py-0 px-1.5 border-rose-500/50 bg-rose-500/10 text-rose-600 dark:text-rose-400 gap-1"
+                                  title="El precio cotizado supera al Precio Público ingresado"
+                                >
+                                  <AlertTriangle className="h-2.5 w-2.5" />
+                                  Supera P. Público
+                                </Badge>
+                              )}
+                            </div>
+                          </TableCell>
 
-                        {/* 6. MARGEN PÚBLICO (%) INFORMATIVO */}
-                        <TableCell className="p-1.5 text-center print:hidden">
-                          <div className="flex flex-col items-center justify-center">
-                            <Badge 
-                              variant="outline" 
-                              className={`text-[10px] font-mono font-bold ${
-                                calcs.margenPublico >= 25 
-                                  ? "text-emerald-400 border-emerald-500/30 bg-emerald-500/10" 
-                                  : calcs.margenPublico > 0 
-                                  ? "text-amber-400 border-amber-500/30 bg-amber-500/10" 
-                                  : "text-slate-500 border-slate-700 bg-slate-900"
-                              }`}
-                            >
-                              {calcs.margenPublico.toFixed(1)}%
-                            </Badge>
-                            {calcs.factorCosto > 0 && (
-                              <span className="text-[9px] text-slate-500 font-mono mt-0.5">
-                                F: {calcs.factorCosto.toFixed(2)}
-                              </span>
-                            )}
-                          </div>
-                        </TableCell>
+                          {/* 3. Unidad */}
+                          <TableCell className="p-1.5 align-top">
+                            <Input
+                              value={item.unit || ""}
+                              onChange={(e) => updateItem(item.id, { unit: e.target.value })}
+                              placeholder="Galón"
+                              className="h-8 text-[11px] text-center print:border-none print:p-0"
+                            />
+                          </TableCell>
 
-                        {/* 7. TOGGLE ¿COTIZACIÓN ESPECIAL? */}
-                        <TableCell className="p-1.5 text-center print:hidden">
-                          <div className="flex flex-col items-center justify-center gap-0.5">
-                            <div className="flex items-center gap-1.5">
+                          {/* 4. Costo Lista */}
+                          <TableCell className="p-1.5 align-top print:hidden">
+                            <div className="relative">
+                              <span className="absolute left-2 top-2 text-[10px] text-muted-foreground">$</span>
+                              <Input
+                                type="number"
+                                step="0.01"
+                                value={item.costoLista || ""}
+                                onChange={(e) => updateItem(item.id, { costoLista: Number(e.target.value) })}
+                                placeholder="0.00"
+                                className="h-8 pl-5 text-xs text-right font-mono font-semibold"
+                              />
+                            </div>
+                          </TableCell>
+
+                          {/* 5. Precio Público */}
+                          <TableCell className="p-1.5 align-top print:hidden">
+                            <div className="relative">
+                              <span className="absolute left-2 top-2 text-[10px] text-muted-foreground">$</span>
+                              <Input
+                                type="number"
+                                step="0.01"
+                                value={item.precioPublico || ""}
+                                onChange={(e) => updateItem(item.id, { precioPublico: Number(e.target.value) })}
+                                placeholder="0.00"
+                                className="h-8 pl-5 text-xs text-right font-mono font-semibold"
+                              />
+                            </div>
+                          </TableCell>
+
+                          {/* 6. Margen Público + Escudo de Margen Ajustado */}
+                          <TableCell className="p-1.5 align-top text-center print:hidden">
+                            <div className="flex flex-col items-center gap-0.5">
+                              <Badge
+                                variant="outline"
+                                className={cn(
+                                  "text-[10px] font-mono font-bold",
+                                  calcs.margenPublico >= 25
+                                    ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
+                                    : calcs.margenPublico >= tightMarginThresholdPct
+                                    ? "border-blue-500/40 bg-blue-500/10 text-blue-700 dark:text-blue-400"
+                                    : calcs.margenPublico > 0
+                                    ? "border-amber-500/50 bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                                    : "text-muted-foreground"
+                                )}
+                              >
+                                {calcs.margenPublico > 0 ? `${calcs.margenPublico.toFixed(1)}%` : "—"}
+                              </Badge>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateItem(item.id, { isTightMarginOverride: !item.isTightMarginOverride })
+                                }
+                                className={cn(
+                                  "text-[9px] flex items-center gap-0.5 px-1.5 py-0.5 rounded transition-colors",
+                                  calcs.isTightMargin
+                                    ? "text-amber-600 dark:text-amber-400 font-bold bg-amber-500/10"
+                                    : "text-muted-foreground hover:text-foreground"
+                                )}
+                                title="Marcar o desmarcar manualmente como producto de Margen Ajustado (exento de reglas)"
+                              >
+                                {calcs.isTightMargin ? (
+                                  <>
+                                    <ShieldAlert className="h-2.5 w-2.5" /> Ajustado
+                                  </>
+                                ) : (
+                                  <>
+                                    <ShieldCheck className="h-2.5 w-2.5" /> Normal
+                                  </>
+                                )}
+                              </button>
+                            </div>
+                          </TableCell>
+
+                          {/* 7. Toggle Cotización Especial */}
+                          <TableCell className="p-1.5 align-top text-center print:hidden">
+                            <div className="flex flex-col items-center gap-0.5 pt-0.5">
                               <Switch
                                 checked={item.isSpecialQuote}
+                                disabled={calcs.isRuleExempt && item.pricingMode === "auto"}
                                 onCheckedChange={(checked) => updateItem(item.id, { isSpecialQuote: checked })}
-                                className="data-[state=checked]:bg-emerald-500 scale-90"
+                                className="scale-90"
                               />
-                              <span className={`text-[10px] font-bold ${item.isSpecialQuote ? "text-emerald-400" : "text-slate-500"}`}>
-                                {item.isSpecialQuote ? `SÍ (-${factoryDiscountPct}%)` : "NO"}
+                              <span
+                                className={cn(
+                                  "text-[9px] font-semibold",
+                                  calcs.appliesSpecialDiscount ? "text-emerald-600 dark:text-emerald-400" : "text-muted-foreground"
+                                )}
+                              >
+                                {calcs.isRuleExempt && item.pricingMode === "auto"
+                                  ? "Exento"
+                                  : item.isSpecialQuote
+                                  ? `-${factoryDiscountPct}%`
+                                  : "Normal"}
                               </span>
                             </div>
-                            <span className="text-[8px] text-slate-500">
-                              {item.isSpecialQuote ? "Esp. Fábrica" : "Normal"}
+                          </TableCell>
+
+                          {/* 8. MODO (AUTO / MANUAL) + INPUT DIRECTO DE % SIEMPRE DISPONIBLE */}
+                          <TableCell className="p-1.5 align-top print:hidden">
+                            <div className="flex items-center gap-1">
+                              <Button
+                                type="button"
+                                variant={item.pricingMode === "manual" ? "default" : "outline"}
+                                size="sm"
+                                onClick={() => {
+                                  const nextMode = item.pricingMode === "auto" ? "manual" : "auto"
+                                  updateItem(item.id, {
+                                    pricingMode: nextMode,
+                                    manualMarginPct:
+                                      nextMode === "manual"
+                                        ? Number(calcs.effectiveMarginPct.toFixed(1))
+                                        : item.isSpecialQuote
+                                        ? autoSpecialMarginPct
+                                        : autoNormalMarginPct,
+                                  })
+                                }}
+                                className={cn(
+                                  "h-8 px-2 text-[10px] font-bold shrink-0 gap-1",
+                                  item.pricingMode === "manual"
+                                    ? "bg-amber-600 hover:bg-amber-700 text-white"
+                                    : "border-primary/30 text-primary hover:bg-primary/10"
+                                )}
+                                title={
+                                  item.pricingMode === "auto"
+                                    ? "En Automático (clic para fijar porcentaje manual)"
+                                    : "En Manual (clic para volver a cálculo Automático)"
+                                }
+                              >
+                                {item.pricingMode === "auto" ? (
+                                  <>
+                                    <Wand2 className="h-3 w-3" /> Auto
+                                  </>
+                                ) : (
+                                  "Manual"
+                                )}
+                              </Button>
+
+                              <div className="relative flex-1 min-w-[68px]">
+                                <Input
+                                  type="number"
+                                  step="0.5"
+                                  min="0"
+                                  max="95"
+                                  value={
+                                    item.pricingMode === "manual"
+                                      ? item.manualMarginPct
+                                      : Number(calcs.effectiveMarginPct.toFixed(1))
+                                  }
+                                  onChange={(e) => {
+                                    const val = clampMargin(Number(e.target.value))
+                                    updateItem(item.id, {
+                                      pricingMode: "manual",
+                                      manualMarginPct: val,
+                                    })
+                                  }}
+                                  className={cn(
+                                    "h-8 pr-5 text-xs text-right font-mono font-bold",
+                                    item.pricingMode === "manual" && "border-amber-500/60 bg-amber-500/5"
+                                  )}
+                                  title="Escribe cualquier porcentaje de margen manualmente"
+                                />
+                                <span className="absolute right-2 top-2 text-[10px] font-bold text-muted-foreground">%</span>
+                              </div>
+                            </div>
+                            <div className="flex items-center justify-between text-[9px] text-muted-foreground font-mono mt-0.5 px-0.5">
+                              <span>÷ {calcs.effectiveDivisor.toFixed(3)}</span>
+                              <span className="truncate max-w-[95px]" title={calcs.appliedRuleLabel}>
+                                {calcs.appliedRuleLabel}
+                              </span>
+                            </div>
+                          </TableCell>
+
+                          {/* 9. Precio Unitario Final */}
+                          <TableCell className="p-1.5 align-top text-right font-mono font-bold text-sm text-foreground pt-2.5">
+                            ${calcs.precioUnitarioFinal.toFixed(2)}
+                          </TableCell>
+
+                          {/* 10. Cantidad */}
+                          <TableCell className="p-1.5 align-top">
+                            <Input
+                              type="number"
+                              min="1"
+                              value={item.quantity || ""}
+                              onChange={(e) => updateItem(item.id, { quantity: Math.max(1, Number(e.target.value)) })}
+                              className="h-8 text-xs text-right font-mono font-bold print:border-none print:p-0"
+                            />
+                          </TableCell>
+
+                          {/* 11. Subtotal */}
+                          <TableCell className="p-1.5 align-top text-right font-mono font-black text-sm text-primary pt-2.5 print:text-slate-900">
+                            ${calcs.subtotal.toFixed(2)}
+                          </TableCell>
+
+                          {/* 12. Utilidad */}
+                          <TableCell className="p-1.5 align-top text-right font-mono pt-2 print:hidden">
+                            <div
+                              className={cn(
+                                "text-xs font-bold",
+                                calcs.utilidadItem >= 0
+                                  ? "text-emerald-600 dark:text-emerald-400"
+                                  : "text-rose-600 dark:text-rose-400"
+                              )}
+                            >
+                              {calcs.utilidadItem >= 0 ? "+" : ""}${calcs.utilidadItem.toFixed(2)}
+                            </div>
+                            <div className="text-[9px] text-muted-foreground">{calcs.margenItemPct.toFixed(1)}%</div>
+                          </TableCell>
+
+                          {/* 13. Acciones */}
+                          <TableCell className="p-1.5 align-top text-center print:hidden">
+                            <div className="flex items-center justify-center gap-0.5">
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="h-7 w-7 text-muted-foreground hover:text-primary"
+                                onClick={() => handleSaveRowToCatalog(item)}
+                                title="Guardar este producto en el Listado de Productos (Catálogo)"
+                              >
+                                <BookmarkPlus className="h-3.5 w-3.5" />
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="h-7 w-7 text-muted-foreground hover:text-blue-600"
+                                onClick={() => duplicateItem(item)}
+                                title="Duplicar renglón"
+                              >
+                                <Copy className="h-3.5 w-3.5" />
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="h-7 w-7 text-muted-foreground hover:text-destructive"
+                                onClick={() => removeItem(item.id)}
+                                title="Eliminar renglón"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </Button>
+                            </div>
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </div>
+
+                {/* BARRA INFERIOR DE RESUMEN FISCAL */}
+                <div className="p-3.5 border-t bg-muted/30 flex flex-col lg:flex-row justify-between items-start lg:items-center gap-3 print:hidden">
+                  <div className="flex items-center gap-3 flex-wrap">
+                    <Button variant="outline" size="sm" onClick={addBlankItem} className="h-8 text-xs font-bold gap-1.5">
+                      <Plus className="h-3.5 w-3.5" /> Añadir Renglón
+                    </Button>
+                    <div className="flex items-center gap-2 pl-2 border-l border-border">
+                      <Switch
+                        checked={applyRetention1Pct}
+                        onCheckedChange={setApplyRetention1Pct}
+                        className="scale-90"
+                      />
+                      <span className="text-xs text-muted-foreground">
+                        Aplicar Retención 1% IVA (Gran Contribuyente)
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-4 flex-wrap text-xs font-mono">
+                    <span className="text-muted-foreground">
+                      {items.length} {items.length === 1 ? "renglón" : "renglones"}
+                    </span>
+                    <span>
+                      Subtotal s/IVA: <strong>${totals.subtotalSinIva.toFixed(2)}</strong>
+                    </span>
+                    <span>
+                      IVA 13%: <strong>${totals.iva13.toFixed(2)}</strong>
+                    </span>
+                    {applyRetention1Pct && (
+                      <span className="text-amber-600 dark:text-amber-400">
+                        Ret. 1%: <strong>-${totals.retencion1.toFixed(2)}</strong>
+                      </span>
+                    )}
+                    <span className="text-sm font-black text-primary">
+                      TOTAL: ${totals.totalCotizado.toFixed(2)}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Monto en letras (vista previa de lo que saldrá en el PDF formal) */}
+                <div className="px-4 py-2 bg-primary/5 border-t text-[11px] font-semibold text-primary flex items-center justify-between gap-2 print:hidden">
+                  <span className="truncate">{numberToSpanishDollars(totals.totalCotizado)}</span>
+                  <span className="text-[10px] text-muted-foreground shrink-0">Incluido en el PDF Formal</span>
+                </div>
+              </CardContent>
+            </Card>
+
+            {/* RESUMEN IMPRESIÓN NATIVA */}
+            <div className="hidden print:block mt-6 pt-4 border-t-2 border-slate-900 text-slate-900">
+              <p className="text-xs font-bold mb-3 bg-slate-100 p-2 rounded border border-slate-300">
+                {numberToSpanishDollars(totals.totalCotizado)}
+              </p>
+              <div className="flex justify-between items-start gap-8">
+                <div className="w-1/2 space-y-1 text-xs text-slate-700">
+                  <p className="font-bold text-slate-900">Condiciones Comerciales:</p>
+                  <ul className="list-disc pl-4 space-y-0.5">
+                    <li>Validez de la oferta: {validityDays}.</li>
+                    <li>Tiempo de entrega: {deliveryTime}.</li>
+                    <li>Condiciones de pago: {paymentTerms}.</li>
+                    {notes && <li>{notes}</li>}
+                  </ul>
+                </div>
+                <div className="w-1/3 bg-slate-50 p-3 border border-slate-300 rounded font-mono space-y-1 text-xs">
+                  <div className="flex justify-between">
+                    <span>Subtotal (s/IVA):</span>
+                    <span>${totals.subtotalSinIva.toFixed(2)}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>IVA (13%):</span>
+                    <span>${totals.iva13.toFixed(2)}</span>
+                  </div>
+                  {applyRetention1Pct && (
+                    <div className="flex justify-between">
+                      <span>(-) Retención 1%:</span>
+                      <span>-${totals.retencion1.toFixed(2)}</span>
+                    </div>
+                  )}
+                  <div className="flex justify-between text-base font-black border-t border-slate-400 pt-1.5">
+                    <span>TOTAL:</span>
+                    <span>${totals.totalCotizado.toFixed(2)}</span>
+                  </div>
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-12 mt-16 text-center text-xs">
+                <div className="border-t border-slate-800 pt-2">
+                  <p className="font-bold">{companyProfile.executiveName}</p>
+                  <p className="text-[10px] text-slate-600">
+                    {companyProfile.executiveRole} • {companyProfile.companyName}
+                  </p>
+                </div>
+                <div className="border-t border-slate-800 pt-2">
+                  <p className="font-bold">Aceptación del Cliente / Institución</p>
+                  <p className="text-[10px] text-slate-600">Nombre, Cargo, Fecha y Sello</p>
+                </div>
+              </div>
+            </div>
+          </TabsContent>
+
+          {/* ================================================================= */}
+          {/* PESTAÑA 2: LISTADO DE PRODUCTOS (CATÁLOGO PERMANENTE FIRESTORE)   */}
+          {/* ================================================================= */}
+          <TabsContent value="catalog" className="space-y-4 mt-0 print:hidden">
+            <Card className="shadow-sm">
+              <CardHeader className="p-4 pb-3 border-b flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+                <div>
+                  <CardTitle className="text-base font-bold flex items-center gap-2">
+                    <Package className="h-5 w-5 text-primary" />
+                    Listado de Productos para Cotizaciones ({catalogProducts.length})
+                  </CardTitle>
+                  <CardDescription className="text-xs">
+                    Administra tu lista oficial de productos con Costo Lista, Precio Público y regla de{" "}
+                    <strong>Margen Ajustado</strong>. Se sincroniza automáticamente en la nube.
+                  </CardDescription>
+                </div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={handleDownloadCatalogTemplate}
+                    className="h-8 text-xs gap-1.5"
+                  >
+                    <FileDown className="h-3.5 w-3.5" /> Plantilla Excel
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={isSyncingCatalog}
+                    onClick={() => catalogExcelInputRef.current?.click()}
+                    className="h-8 text-xs gap-1.5"
+                  >
+                    {isSyncingCatalog ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
+                    Importar Lista Excel
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={isSyncingCatalog}
+                    onClick={handleImportFromSystemToCatalog}
+                    className="h-8 text-xs gap-1.5"
+                    title="Traer productos existentes del Inventario Global y Proyectos al Catálogo"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" /> Traer de Inventario / OCs
+                  </Button>
+                  <Button size="sm" onClick={openCreateCatalogModal} className="h-8 text-xs font-bold gap-1.5">
+                    <Plus className="h-3.5 w-3.5" /> Nuevo Producto
+                  </Button>
+                </div>
+              </CardHeader>
+
+              <CardContent className="p-4 space-y-4">
+                {/* Filtros del Listado */}
+                <div className="flex flex-col md:flex-row gap-3 items-stretch md:items-center justify-between">
+                  <div className="relative flex-1 max-w-md">
+                    <Search className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
+                    <Input
+                      value={catalogSearch}
+                      onChange={(e) => setCatalogSearch(e.target.value)}
+                      placeholder="Buscar por código, descripción o categoría..."
+                      className="pl-9 h-9 text-xs"
+                    />
+                  </div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <Select value={catalogCategoryFilter} onValueChange={setCatalogCategoryFilter}>
+                      <SelectTrigger className="h-9 text-xs w-[190px]">
+                        <SelectValue placeholder="Todas las categorías" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="all" className="text-xs">Todas las categorías</SelectItem>
+                        {CATEGORIAS_COMUNES.map((cat) => (
+                          <SelectItem key={cat} value={cat} className="text-xs">
+                            {cat}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+
+                    <label className="flex items-center gap-2 px-3 h-9 rounded-md border bg-muted/30 text-xs cursor-pointer select-none">
+                      <Switch
+                        checked={catalogOnlyTightFilter}
+                        onCheckedChange={setCatalogOnlyTightFilter}
+                        className="scale-90"
+                      />
+                      <span className="font-medium">Solo Margen Ajustado</span>
+                    </label>
+                  </div>
+                </div>
+
+                {/* Tabla del Catálogo */}
+                <div className="rounded-lg border overflow-x-auto">
+                  <Table className="text-xs">
+                    <TableHeader className="bg-muted/60 text-[10px] uppercase">
+                      <TableRow>
+                        <TableHead className="w-[100px]">Código</TableHead>
+                        <TableHead className="min-w-[240px]">Descripción del Producto</TableHead>
+                        <TableHead className="w-[140px]">Categoría</TableHead>
+                        <TableHead className="w-[100px] text-center">Unidad</TableHead>
+                        <TableHead className="w-[105px] text-right">Costo Lista</TableHead>
+                        <TableHead className="w-[105px] text-right">P. Público</TableHead>
+                        <TableHead className="w-[100px] text-center">Margen Púb.</TableHead>
+                        <TableHead className="w-[145px] text-center">Regla de Margen</TableHead>
+                        <TableHead className="w-[170px] text-center">Acciones</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {filteredCatalog.length === 0 ? (
+                        <TableRow>
+                          <TableCell colSpan={9} className="py-12 text-center text-muted-foreground">
+                            <Package className="h-10 w-10 mx-auto mb-2 opacity-30" />
+                            <p className="font-semibold text-sm text-foreground">
+                              {catalogProducts.length === 0
+                                ? "Tu Listado de Productos está vacío"
+                                : "No se encontraron productos con ese filtro"}
+                            </p>
+                            <p className="text-xs mt-1">
+                              Agrega productos manualmente, importa tu lista desde Excel o tráelos desde Inventario / Proyectos.
+                            </p>
+                          </TableCell>
+                        </TableRow>
+                      ) : (
+                        filteredCatalog.map((prod) => {
+                          const pubMargin =
+                            prod.precioPublico > 0 && prod.costoLista > 0
+                              ? (1 - prod.costoLista / prod.precioPublico) * 100
+                              : null
+                          const isTight =
+                            Boolean(prod.isTightMargin) ||
+                            (pubMargin !== null && pubMargin < tightMarginThresholdPct)
+
+                          return (
+                            <TableRow key={prod.id} className={cn(isTight && "bg-amber-500/[0.04]")}>
+                              <TableCell className="font-mono font-bold text-primary">{prod.code || "S/C"}</TableCell>
+                              <TableCell className="font-medium">
+                                <div className="text-foreground">{prod.description}</div>
+                                {prod.notes && (
+                                  <div className="text-[10px] text-muted-foreground truncate max-w-[280px]">
+                                    {prod.notes}
+                                  </div>
+                                )}
+                              </TableCell>
+                              <TableCell>
+                                <Badge variant="secondary" className="text-[10px] font-normal">
+                                  {prod.category || "Otros"}
+                                </Badge>
+                              </TableCell>
+                              <TableCell className="text-center text-muted-foreground">{prod.unit}</TableCell>
+                              <TableCell className="text-right font-mono font-semibold">
+                                ${(Number(prod.costoLista) || 0).toFixed(2)}
+                              </TableCell>
+                              <TableCell className="text-right font-mono font-semibold">
+                                ${(Number(prod.precioPublico) || 0).toFixed(2)}
+                              </TableCell>
+                              <TableCell className="text-center font-mono">
+                                {pubMargin !== null ? (
+                                  <Badge
+                                    variant="outline"
+                                    className={cn(
+                                      "text-[10px] font-bold",
+                                      pubMargin >= 25
+                                        ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
+                                        : pubMargin >= tightMarginThresholdPct
+                                        ? "border-blue-500/40 bg-blue-500/10 text-blue-700 dark:text-blue-400"
+                                        : "border-amber-500/50 bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                                    )}
+                                  >
+                                    {pubMargin.toFixed(1)}%
+                                  </Badge>
+                                ) : (
+                                  <span className="text-muted-foreground">—</span>
+                                )}
+                              </TableCell>
+                              <TableCell className="text-center">
+                                {isTight ? (
+                                  <Badge
+                                    variant="outline"
+                                    className="text-[10px] border-amber-500/50 bg-amber-500/10 text-amber-700 dark:text-amber-300 gap-1"
+                                  >
+                                    <ShieldAlert className="h-3 w-3" />
+                                    Ajustado
+                                    {prod.manualMarginPct ? ` (${prod.manualMarginPct}%)` : ""}
+                                  </Badge>
+                                ) : prod.manualMarginPct ? (
+                                  <Badge variant="outline" className="text-[10px] font-mono">
+                                    Manual {prod.manualMarginPct}%
+                                  </Badge>
+                                ) : (
+                                  <Badge variant="secondary" className="text-[10px]">
+                                    Regla Automática
+                                  </Badge>
+                                )}
+                              </TableCell>
+                              <TableCell className="text-center">
+                                <div className="flex items-center justify-center gap-1">
+                                  <Button
+                                    size="sm"
+                                    variant="default"
+                                    className="h-7 text-[11px] font-bold gap-1 px-2.5"
+                                    onClick={() => {
+                                      addCatalogProductToQuote(prod)
+                                      setActiveTab("builder")
+                                    }}
+                                  >
+                                    <Plus className="h-3 w-3" /> Cotizar
+                                  </Button>
+                                  <Button
+                                    size="icon"
+                                    variant="ghost"
+                                    className="h-7 w-7 text-muted-foreground hover:text-primary"
+                                    onClick={() => openEditCatalogModal(prod)}
+                                    title="Editar producto"
+                                  >
+                                    <Pencil className="h-3.5 w-3.5" />
+                                  </Button>
+                                  <Button
+                                    size="icon"
+                                    variant="ghost"
+                                    className="h-7 w-7 text-muted-foreground hover:text-destructive"
+                                    onClick={() => handleDeleteCatalogProd(prod)}
+                                    title="Eliminar producto"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </Button>
+                                </div>
+                              </TableCell>
+                            </TableRow>
+                          )
+                        })
+                      )}
+                    </TableBody>
+                  </Table>
+                </div>
+              </CardContent>
+            </Card>
+          </TabsContent>
+
+          {/* ================================================================= */}
+          {/* PESTAÑA 3: HISTORIAL DE COTIZACIONES                              */}
+          {/* ================================================================= */}
+          <TabsContent value="history" className="space-y-4 mt-0 print:hidden">
+            <Card className="shadow-sm">
+              <CardHeader className="p-4 pb-3 border-b flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <CardTitle className="text-base font-bold flex items-center gap-2">
+                    <FolderOpen className="h-5 w-5 text-primary" />
+                    Historial de Cotizaciones Guardadas ({savedQuotes.length})
+                  </CardTitle>
+                  <CardDescription className="text-xs">
+                    Reabre, duplica o descarga el PDF formal de cualquier cotización anterior.
+                  </CardDescription>
+                </div>
+                <div className="flex items-center gap-2">
+                  <div className="relative w-[240px]">
+                    <Search className="absolute left-3 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
+                    <Input
+                      value={historySearch}
+                      onChange={(e) => setHistorySearch(e.target.value)}
+                      placeholder="Buscar cotización o cliente..."
+                      className="pl-8 h-8 text-xs"
+                    />
+                  </div>
+                  <Select value={historyStatusFilter} onValueChange={setHistoryStatusFilter}>
+                    <SelectTrigger className="h-8 text-xs w-[130px]">
+                      <SelectValue placeholder="Estado" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="all" className="text-xs">Todos</SelectItem>
+                      <SelectItem value="Borrador" className="text-xs">Borrador</SelectItem>
+                      <SelectItem value="Enviada" className="text-xs">Enviada</SelectItem>
+                      <SelectItem value="Aprobada" className="text-xs">Aprobada</SelectItem>
+                      <SelectItem value="Rechazada" className="text-xs">Rechazada</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+              </CardHeader>
+
+              <CardContent className="p-4">
+                {filteredHistory.length === 0 ? (
+                  <div className="py-12 text-center text-muted-foreground space-y-2">
+                    <FolderOpen className="h-10 w-10 mx-auto opacity-30" />
+                    <p className="text-sm font-semibold text-foreground">No hay cotizaciones guardadas</p>
+                    <p className="text-xs">Usa el botón &quot;Guardar&quot; en el cotizador para almacenar tus ofertas aquí.</p>
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    {filteredHistory.map((sq) => (
+                      <div
+                        key={sq.quoteNumber}
+                        className="p-3.5 rounded-xl border bg-card hover:border-primary/40 transition-all flex flex-col md:flex-row md:items-center justify-between gap-3"
+                      >
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-mono font-bold text-xs text-primary">{sq.quoteNumber}</span>
+                            <Badge
+                              variant={
+                                sq.status === "Aprobada"
+                                  ? "default"
+                                  : sq.status === "Rechazada"
+                                  ? "destructive"
+                                  : "secondary"
+                              }
+                              className="text-[10px] py-0"
+                            >
+                              {sq.status}
+                            </Badge>
+                            {sq.referenceProcess && (
+                              <Badge variant="outline" className="text-[10px] font-mono py-0">
+                                {sq.referenceProcess}
+                              </Badge>
+                            )}
+                            <span className="text-[11px] text-muted-foreground">
+                              • {new Date(sq.savedAt).toLocaleDateString("es-SV")}
                             </span>
                           </div>
-                        </TableCell>
-
-                        {/* 8. SELECTOR DIVISOR (÷) */}
-                        <TableCell className="p-1.5 print:hidden">
-                          <Select
-                            value={String(item.divisor)}
-                            onValueChange={val => updateItem(item.id, { divisor: Number(val) })}
-                          >
-                            <SelectTrigger className="bg-slate-950/70 border-slate-800 text-slate-200 text-[11px] h-8 font-mono focus:ring-emerald-500">
-                              <SelectValue placeholder="Divisor" />
-                            </SelectTrigger>
-                            <SelectContent className="bg-slate-900 border-slate-800 text-slate-200 text-xs">
-                              {divisorOptions.map(opt => (
-                                <SelectItem key={opt.value} value={String(opt.value)} className="font-mono text-xs">
-                                  {opt.label}
-                                </SelectItem>
-                              ))}
-                            </SelectContent>
-                          </Select>
-                        </TableCell>
-
-                        {/* 9. PRECIO UNITARIO FINAL */}
-                        <TableCell className="p-1.5 text-right font-mono font-black text-emerald-400 text-xs print:text-slate-900">
-                          ${calcs.precioUnitarioFinal.toFixed(2)}
-                        </TableCell>
-
-                        {/* 10. CANTIDAD */}
-                        <TableCell className="p-1.5 text-right">
-                          <Input
-                            type="number"
-                            min="1"
-                            value={item.quantity || ""}
-                            onChange={e => updateItem(item.id, { quantity: Math.max(1, Number(e.target.value)) })}
-                            className="bg-slate-950/70 border-slate-800 text-white text-xs h-8 text-right font-mono font-bold focus-visible:ring-emerald-500 print:bg-transparent print:border-none print:text-slate-900 print:p-0"
-                          />
-                        </TableCell>
-
-                        {/* 11. SUBTOTAL */}
-                        <TableCell className="p-1.5 text-right font-mono font-black text-emerald-400 text-xs print:text-slate-900">
-                          ${calcs.subtotal.toFixed(2)}
-                        </TableCell>
-
-                        {/* 12. UTILIDAD POR LÍNEA (INTERNO) */}
-                        <TableCell className="p-1.5 text-right font-mono text-[11px] text-teal-400 font-bold print:hidden">
-                          +${calcs.utilidadItem.toFixed(2)}
-                        </TableCell>
-
-                        {/* 13. ACCIONES: DUPLICAR / ELIMINAR */}
-                        <TableCell className="p-1.5 text-center print:hidden">
-                          <div className="flex items-center justify-center gap-0.5">
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              className="h-7 w-7 text-slate-400 hover:text-blue-400 hover:bg-blue-500/10"
-                              onClick={() => duplicateItem(item)}
-                              title="Duplicar renglón"
-                            >
-                              <Copy className="h-3.5 w-3.5" />
-                            </Button>
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              className="h-7 w-7 text-slate-500 hover:text-red-400 hover:bg-red-500/10"
-                              onClick={() => removeItem(item.id)}
-                              title="Eliminar renglón"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </Button>
+                          <p className="font-bold text-sm text-foreground truncate">{sq.institution}</p>
+                          <div className="flex items-center gap-3 text-xs text-muted-foreground font-mono flex-wrap">
+                            <span>{sq.items?.length || 0} renglones</span>
+                            <span>
+                              Total: <strong className="text-foreground">${(sq.totals?.totalCotizado || 0).toFixed(2)}</strong>
+                            </span>
+                            <span>
+                              Utilidad:{" "}
+                              <strong className="text-emerald-600 dark:text-emerald-400">
+                                +${(sq.totals?.utilidadBruta || 0).toFixed(2)}
+                              </strong>
+                            </span>
+                            <span>
+                              Margen: <strong>{(sq.totals?.margenRealPct || 0).toFixed(1)}%</strong>
+                            </span>
                           </div>
-                        </TableCell>
-                      </TableRow>
-                    )
-                  })}
-                </TableBody>
-              </Table>
-            </div>
+                        </div>
 
-            {/* BARRA INFERIOR DE TABLA */}
-            <div className="p-3 border-t border-slate-800/80 bg-slate-950/40 flex flex-wrap justify-between items-center gap-3 print:hidden">
-              <div className="flex items-center gap-2">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={addItem}
-                  className="bg-slate-900 border-slate-700 hover:bg-slate-800 text-emerald-400 hover:text-emerald-300 font-bold gap-1.5 text-xs"
-                >
-                  <Plus className="h-3.5 w-3.5" /> + Añadir Producto
-                </Button>
-                <div className="flex items-center gap-2 ml-3 pl-3 border-l border-slate-800">
-                  <Switch
-                    checked={applyRetention1Pct}
-                    onCheckedChange={setApplyRetention1Pct}
-                    className="data-[state=checked]:bg-blue-500 scale-90"
+                        <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+                          <Button
+                            size="sm"
+                            onClick={() => handleLoadSavedQuote(sq)}
+                            className="h-8 text-xs font-bold gap-1"
+                          >
+                            <CheckCircle2 className="h-3.5 w-3.5" /> Abrir
+                          </Button>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => handleDownloadPDF(sq)}
+                            className="h-8 text-xs gap-1"
+                          >
+                            <FileDown className="h-3.5 w-3.5" /> PDF
+                          </Button>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => handleDuplicateSavedQuote(sq)}
+                            className="h-8 text-xs gap-1"
+                          >
+                            <Copy className="h-3.5 w-3.5" /> Duplicar
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            onClick={() => handleDeleteSavedQuote(sq.quoteNumber)}
+                            className="h-8 w-8 text-muted-foreground hover:text-destructive"
+                            title="Eliminar cotización"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </Button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          </TabsContent>
+        </Tabs>
+
+        {/* MODAL: CREAR / EDITAR PRODUCTO EN EL CATÁLOGO */}
+        <Dialog open={isProductModalOpen} onOpenChange={setIsProductModalOpen}>
+          <DialogContent className="sm:max-w-[560px]">
+            <DialogHeader>
+              <DialogTitle className="flex items-center gap-2">
+                <Package className="h-5 w-5 text-primary" />
+                {editingCatalogProduct ? "Editar Producto del Catálogo" : "Nuevo Producto en el Listado"}
+              </DialogTitle>
+              <DialogDescription className="text-xs">
+                Configura su Costo Lista, Precio Público y si tiene Margen Ajustado para protegerlo automáticamente al cotizar.
+              </DialogDescription>
+            </DialogHeader>
+
+            <div className="space-y-4 py-2">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="space-y-1">
+                  <Label className="text-xs">Código</Label>
+                  <Input
+                    value={productForm.code}
+                    onChange={(e) => setProductForm({ ...productForm, code: e.target.value })}
+                    placeholder="Ej. PT-001"
+                    className="h-9 text-xs font-mono"
                   />
-                  <span className="text-xs text-slate-400">
-                    Calcular Retención 1% IVA (Gran Contribuyente)
+                </div>
+                <div className="space-y-1 sm:col-span-2">
+                  <Label className="text-xs">Categoría</Label>
+                  <Select
+                    value={productForm.category}
+                    onValueChange={(v) => setProductForm({ ...productForm, category: v })}
+                  >
+                    <SelectTrigger className="h-9 text-xs">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {CATEGORIAS_COMUNES.map((c) => (
+                        <SelectItem key={c} value={c} className="text-xs">
+                          {c}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <Label className="text-xs">Descripción Técnica del Producto *</Label>
+                <Input
+                  value={productForm.description}
+                  onChange={(e) => setProductForm({ ...productForm, description: e.target.value })}
+                  placeholder="Ej. PINTURA LÁTEX ARQUITECTÓNICA BLANCO MATE (CUBETA 5 GL)"
+                  className="h-9 text-xs"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="space-y-1">
+                  <Label className="text-xs">Unidad de Medida</Label>
+                  <Select value={productForm.unit} onValueChange={(v) => setProductForm({ ...productForm, unit: v })}>
+                    <SelectTrigger className="h-9 text-xs">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {UNIDADES_COMUNES.map((u) => (
+                        <SelectItem key={u} value={u} className="text-xs">
+                          {u}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-xs">Costo Lista c/IVA ($)</Label>
+                  <Input
+                    type="number"
+                    step="0.01"
+                    value={productForm.costoLista || ""}
+                    onChange={(e) => setProductForm({ ...productForm, costoLista: Number(e.target.value) })}
+                    placeholder="0.00"
+                    className="h-9 text-xs font-mono"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-xs">Precio Público ($)</Label>
+                  <Input
+                    type="number"
+                    step="0.01"
+                    value={productForm.precioPublico || ""}
+                    onChange={(e) => setProductForm({ ...productForm, precioPublico: Number(e.target.value) })}
+                    placeholder="0.00"
+                    className="h-9 text-xs font-mono"
+                  />
+                </div>
+              </div>
+
+              {/* Indicador automático de margen público */}
+              {formPubMargin !== null && (
+                <div
+                  className={cn(
+                    "p-2.5 rounded-lg border text-xs flex items-center justify-between",
+                    formPubMargin < tightMarginThresholdPct
+                      ? "bg-amber-500/10 border-amber-500/40 text-amber-700 dark:text-amber-300"
+                      : "bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300"
+                  )}
+                >
+                  <span className="font-semibold">
+                    Margen Público Calculado: <strong className="font-mono">{formPubMargin.toFixed(1)}%</strong>
+                  </span>
+                  <span className="text-[11px]">
+                    {formPubMargin < tightMarginThresholdPct
+                      ? `⚠️ Menor al umbral (${tightMarginThresholdPct}%): quedará protegido`
+                      : "✅ Margen saludable para reglas automáticas"}
                   </span>
                 </div>
-              </div>
-              <div className="flex items-center gap-4 text-xs font-mono text-slate-400">
-                <span>{items.length} {items.length === 1 ? "renglón" : "renglones"}</span>
-                <span>Subtotal s/IVA: <strong className="text-slate-200">${totals.subtotalSinIva.toFixed(2)}</strong></span>
-                <span>IVA 13%: <strong className="text-slate-200">${totals.iva13.toFixed(2)}</strong></span>
-                {applyRetention1Pct && (
-                  <span>Retención 1%: <strong className="text-amber-400">-${totals.retencion1.toFixed(2)}</strong></span>
-                )}
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-
-        {/* RESUMEN FINANCIERO Y KPIS */}
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-4 print:hidden">
-          
-          {/* TOTAL COTIZADO */}
-          <Card className="bg-slate-900 border-slate-800 shadow-xl overflow-hidden relative group">
-            <div className="absolute top-0 left-0 w-1 h-full bg-emerald-500" />
-            <CardHeader className="p-4 pb-1">
-              <CardDescription className="text-xs uppercase font-bold text-slate-400 flex items-center justify-between">
-                <span>Total Cotizado (Venta)</span>
-                <DollarSign className="h-4 w-4 text-emerald-400" />
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="p-4 pt-1">
-              <div className="text-2xl font-black font-mono text-emerald-400">
-                ${totals.totalCotizado.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-              </div>
-              <p className="text-[10px] text-slate-500 mt-1">
-                {applyRetention1Pct
-                  ? `Líquido a recibir (-1% Ret.): $${totals.liquidoRecibir.toFixed(2)}`
-                  : "Monto facturable total con IVA incluido"}
-              </p>
-            </CardContent>
-          </Card>
-
-          {/* COSTO TOTAL PROYECTADO */}
-          <Card className="bg-slate-900 border-slate-800 shadow-xl overflow-hidden relative group">
-            <div className="absolute top-0 left-0 w-1 h-full bg-blue-500" />
-            <CardHeader className="p-4 pb-1">
-              <CardDescription className="text-xs uppercase font-bold text-slate-400 flex items-center justify-between">
-                <span>Costo Total Proyectado</span>
-                <TrendingUp className="h-4 w-4 text-blue-400" />
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="p-4 pt-1">
-              <div className="text-2xl font-black font-mono text-slate-200">
-                ${totals.costoTotal.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-              </div>
-              <p className="text-[10px] text-slate-500 mt-1">
-                Costo directo de compra (aplicando -{factoryDiscountPct}% en esp.)
-              </p>
-            </CardContent>
-          </Card>
-
-          {/* UTILIDAD BRUTA PROYECTADA */}
-          <Card className="bg-slate-900 border-slate-800 shadow-xl overflow-hidden relative group">
-            <div className="absolute top-0 left-0 w-1 h-full bg-emerald-400" />
-            <CardHeader className="p-4 pb-1">
-              <CardDescription className="text-xs uppercase font-bold text-slate-400 flex items-center justify-between">
-                <span>Utilidad Bruta Proyectada</span>
-                <Sparkles className="h-4 w-4 text-emerald-400" />
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="p-4 pt-1">
-              <div className="text-2xl font-black font-mono text-emerald-300">
-                +${totals.utilidadBruta.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-              </div>
-              <p className="text-[10px] text-slate-500 mt-1">
-                Ganancia bruta esperada en esta oferta
-              </p>
-            </CardContent>
-          </Card>
-
-          {/* MARGEN % REAL GANADO */}
-          <Card className="bg-slate-900 border-slate-800 shadow-xl overflow-hidden relative group">
-            <div className={`absolute top-0 left-0 w-1 h-full ${
-              totals.margenRealPct >= 20 ? "bg-emerald-500" : totals.margenRealPct >= 15 ? "bg-teal-500" : "bg-amber-500"
-            }`} />
-            <CardHeader className="p-4 pb-1">
-              <CardDescription className="text-xs uppercase font-bold text-slate-400 flex items-center justify-between">
-                <span>Margen % Real Ganado</span>
-                <Percent className="h-4 w-4 text-emerald-400" />
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="p-4 pt-1">
-              <div className="flex items-baseline gap-2">
-                <span className={`text-2xl font-black font-mono ${
-                  totals.margenRealPct >= 15 ? "text-emerald-400" : "text-amber-400"
-                }`}>
-                  {totals.margenRealPct.toFixed(1)}%
-                </span>
-                <Badge className="bg-slate-800 text-slate-300 border-slate-700 text-[10px]">
-                  Bruto Ponderado
-                </Badge>
-              </div>
-              <p className="text-[10px] text-slate-500 mt-1">
-                Rentabilidad real sobre el total cotizado
-              </p>
-            </CardContent>
-          </Card>
-        </div>
-
-        {/* RESUMEN PARA IMPRESIÓN (SOLO VISIBLE AL IMPRIMIR) */}
-        <div className="hidden print:block mt-6 pt-4 border-t-2 border-slate-900 text-slate-900">
-          <div className="flex justify-between items-start gap-8">
-            <div className="w-1/2 space-y-1.5 text-xs text-slate-700">
-              <p className="font-bold text-slate-900">Condiciones Comerciales:</p>
-              <ul className="list-disc pl-4 space-y-1">
-                <li>Validez de la oferta: {validityDays}.</li>
-                <li>Tiempo de entrega: {deliveryTime}.</li>
-                <li>Condiciones de pago: {paymentTerms}.</li>
-                {notes && <li>{notes}</li>}
-              </ul>
-            </div>
-
-            <div className="w-1/3 bg-slate-50 p-3.5 border border-slate-300 rounded text-right space-y-1.5 font-mono">
-              <div className="flex justify-between text-xs text-slate-700">
-                <span>Subtotal (sin IVA):</span>
-                <span>${totals.subtotalSinIva.toFixed(2)}</span>
-              </div>
-              <div className="flex justify-between text-xs text-slate-700">
-                <span>IVA (13%):</span>
-                <span>${totals.iva13.toFixed(2)}</span>
-              </div>
-              {applyRetention1Pct && (
-                <div className="flex justify-between text-xs text-slate-700">
-                  <span>(-) Retención 1%:</span>
-                  <span>-${totals.retencion1.toFixed(2)}</span>
-                </div>
               )}
-              <div className="flex justify-between text-base font-black text-slate-900 border-t border-slate-400 pt-2">
-                <span>TOTAL COTIZADO:</span>
-                <span>${totals.totalCotizado.toFixed(2)}</span>
+
+              {/* Protección Margen Ajustado + Margen Manual Sugerido */}
+              <div className="p-3 rounded-lg border bg-muted/30 space-y-3">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <p className="text-xs font-bold text-foreground flex items-center gap-1.5">
+                      <ShieldAlert className="h-3.5 w-3.5 text-amber-500" />
+                      Producto con Margen Ajustado (Exento de Reglas)
+                    </p>
+                    <p className="text-[11px] text-muted-foreground">
+                      Si se activa, no se le aplicarán descuentos ni divisores estándar al cotizar.
+                    </p>
+                  </div>
+                  <Switch
+                    checked={productForm.isTightMargin}
+                    onCheckedChange={(v) => setProductForm({ ...productForm, isTightMargin: v })}
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t">
+                  <div className="space-y-1">
+                    <Label className="text-xs">% Margen Manual Fijo (opcional)</Label>
+                    <Input
+                      type="number"
+                      step="0.5"
+                      min="0"
+                      max="95"
+                      value={productForm.manualMarginPct}
+                      onChange={(e) => setProductForm({ ...productForm, manualMarginPct: e.target.value })}
+                      placeholder="Vacío = usar Automático"
+                      className="h-8 text-xs font-mono"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-xs">Nota Interna (opcional)</Label>
+                    <Input
+                      value={productForm.notes}
+                      onChange={(e) => setProductForm({ ...productForm, notes: e.target.value })}
+                      placeholder="Ej. Marca / proveedor / presentación"
+                      className="h-8 text-xs"
+                    />
+                  </div>
+                </div>
               </div>
             </div>
-          </div>
 
-          <div className="grid grid-cols-2 gap-12 mt-16 text-center text-xs text-slate-800">
-            <div className="border-t border-slate-800 pt-2">
-              <p className="font-bold">Firma Autorizada y Sello</p>
-              <p className="text-[10px] text-slate-600">Pinturas Tecnicolor - División Institucional</p>
-            </div>
-            <div className="border-t border-slate-800 pt-2">
-              <p className="font-bold">Aceptación del Cliente / Institución</p>
-              <p className="text-[10px] text-slate-600">Nombre, Firma, Fecha y Sello de Recepción</p>
-            </div>
-          </div>
-        </div>
+            <DialogFooter>
+              <Button variant="outline" size="sm" onClick={() => setIsProductModalOpen(false)}>
+                Cancelar
+              </Button>
+              <Button size="sm" disabled={isSavingProduct} onClick={handleSaveCatalogProduct} className="gap-1.5 font-bold">
+                {isSavingProduct ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
+                {editingCatalogProduct ? "Guardar Cambios" : "Añadir al Catálogo"}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
 
+        {/* MODAL: DATOS DE EMPRESA PARA EL PDF FORMAL */}
+        <Dialog open={isCompanyProfileOpen} onOpenChange={setIsCompanyProfileOpen}>
+          <DialogContent className="sm:max-w-[540px]">
+            <DialogHeader>
+              <DialogTitle className="flex items-center gap-2">
+                <Settings2 className="h-5 w-5 text-primary" />
+                Datos Corporativos para el PDF Formal
+              </DialogTitle>
+              <DialogDescription className="text-xs">
+                Esta información aparecerá en el membrete y en el bloque de firma de cada cotización exportada a PDF.
+              </DialogDescription>
+            </DialogHeader>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 py-2">
+              <div className="space-y-1 sm:col-span-2">
+                <Label className="text-xs">Nombre Comercial / Razón Social</Label>
+                <Input
+                  value={companyProfile.companyName}
+                  onChange={(e) => setCompanyProfile({ ...companyProfile, companyName: e.target.value })}
+                  className="h-8 text-xs"
+                />
+              </div>
+              <div className="space-y-1 sm:col-span-2">
+                <Label className="text-xs">División / Subtítulo</Label>
+                <Input
+                  value={companyProfile.division}
+                  onChange={(e) => setCompanyProfile({ ...companyProfile, division: e.target.value })}
+                  className="h-8 text-xs"
+                />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs">NIT (El Salvador)</Label>
+                <Input
+                  value={companyProfile.nit}
+                  onChange={(e) => setCompanyProfile({ ...companyProfile, nit: e.target.value })}
+                  placeholder="0614-XXXXXX-XXX-X"
+                  className="h-8 text-xs font-mono"
+                />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs">NRC</Label>
+                <Input
+                  value={companyProfile.nrc}
+                  onChange={(e) => setCompanyProfile({ ...companyProfile, nrc: e.target.value })}
+                  placeholder="XXXXXX-X"
+                  className="h-8 text-xs font-mono"
+                />
+              </div>
+              <div className="space-y-1 sm:col-span-2">
+                <Label className="text-xs">Giro / Actividad Económica</Label>
+                <Input
+                  value={companyProfile.giro}
+                  onChange={(e) => setCompanyProfile({ ...companyProfile, giro: e.target.value })}
+                  className="h-8 text-xs"
+                />
+              </div>
+              <div className="space-y-1 sm:col-span-2">
+                <Label className="text-xs">Dirección</Label>
+                <Input
+                  value={companyProfile.address}
+                  onChange={(e) => setCompanyProfile({ ...companyProfile, address: e.target.value })}
+                  className="h-8 text-xs"
+                />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs">Teléfono</Label>
+                <Input
+                  value={companyProfile.phone}
+                  onChange={(e) => setCompanyProfile({ ...companyProfile, phone: e.target.value })}
+                  placeholder="2222-0000 / 7000-0000"
+                  className="h-8 text-xs"
+                />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs">Correo Electrónico</Label>
+                <Input
+                  value={companyProfile.email}
+                  onChange={(e) => setCompanyProfile({ ...companyProfile, email: e.target.value })}
+                  placeholder="ventas@pinturastecnicolor.com"
+                  className="h-8 text-xs"
+                />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs">Nombre del Firmante</Label>
+                <Input
+                  value={companyProfile.executiveName}
+                  onChange={(e) => setCompanyProfile({ ...companyProfile, executiveName: e.target.value })}
+                  className="h-8 text-xs"
+                />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs">Cargo del Firmante</Label>
+                <Input
+                  value={companyProfile.executiveRole}
+                  onChange={(e) => setCompanyProfile({ ...companyProfile, executiveRole: e.target.value })}
+                  className="h-8 text-xs"
+                />
+              </div>
+            </div>
+
+            <DialogFooter>
+              <Button variant="outline" size="sm" onClick={() => setIsCompanyProfileOpen(false)}>
+                Cancelar
+              </Button>
+              <Button size="sm" onClick={saveCompanyProfile} className="gap-1.5 font-bold">
+                <Save className="h-3.5 w-3.5" /> Guardar Membrete
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
       </div>
-
-      {/* MODAL: HISTORIAL DE COTIZACIONES GUARDADAS */}
-      <Dialog open={isHistoryOpen} onOpenChange={setIsHistoryOpen}>
-        <DialogContent className="sm:max-w-[850px] w-[95vw] max-h-[88vh] flex flex-col bg-slate-900 border-slate-800 text-slate-100">
-          <DialogHeader className="pb-3 border-b border-slate-800">
-            <DialogTitle className="flex items-center gap-2 text-lg font-bold text-white">
-              <FolderOpen className="h-5 w-5 text-amber-400" />
-              Historial de Cotizaciones Guardadas ({savedQuotes.length})
-            </DialogTitle>
-          </DialogHeader>
-
-          <div className="py-2">
-            <div className="relative">
-              <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
-              <Input
-                value={historySearch}
-                onChange={e => setHistorySearch(e.target.value)}
-                placeholder="Buscar por número de cotización, institución, proceso o contacto..."
-                className="pl-9 bg-slate-950 border-slate-800 text-slate-100 text-xs h-9"
-              />
-            </div>
-          </div>
-
-          <ScrollArea className="flex-1 max-h-[420px] pr-2">
-            {savedQuotes.length === 0 ? (
-              <div className="py-14 text-center text-slate-400 space-y-2">
-                <FolderOpen className="h-10 w-10 mx-auto opacity-30" />
-                <p className="text-sm font-bold">No hay cotizaciones guardadas aún</p>
-                <p className="text-xs text-slate-500">Haga clic en el botón "Guardar" para almacenar sus cotizaciones aquí.</p>
-              </div>
-            ) : (
-              <div className="space-y-2.5">
-                {savedQuotes
-                  .filter(sq => {
-                    if (!historySearch.trim()) return true
-                    const q = historySearch.toLowerCase()
-                    return (
-                      sq.quoteNumber.toLowerCase().includes(q) ||
-                      sq.institution.toLowerCase().includes(q) ||
-                      (sq.referenceProcess || "").toLowerCase().includes(q) ||
-                      (sq.contactName || "").toLowerCase().includes(q)
-                    )
-                  })
-                  .map(sq => (
-                    <div
-                      key={sq.quoteNumber}
-                      className="p-3.5 rounded-xl bg-slate-950/90 border border-slate-800 hover:border-emerald-500/40 transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                    >
-                      <div className="space-y-1 min-w-0">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="font-mono font-black text-xs text-emerald-400">{sq.quoteNumber}</span>
-                          <Badge
-                            className={
-                              sq.status === "Aprobada"
-                                ? "bg-emerald-600 text-white text-[9px] py-0"
-                                : sq.status === "Enviada"
-                                ? "bg-blue-600 text-white text-[9px] py-0"
-                                : sq.status === "Rechazada"
-                                ? "bg-rose-600 text-white text-[9px] py-0"
-                                : "bg-slate-800 text-slate-300 text-[9px] py-0"
-                            }
-                          >
-                            {sq.status}
-                          </Badge>
-                          {sq.referenceProcess && (
-                            <Badge variant="outline" className="text-[9px] border-slate-700 text-slate-300 font-mono">
-                              {sq.referenceProcess}
-                            </Badge>
-                          )}
-                          <span className="text-[10px] text-slate-500">
-                            • {new Date(sq.savedAt).toLocaleDateString()} {new Date(sq.savedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
-                          </span>
-                        </div>
-                        <p className="font-bold text-sm text-white truncate">{sq.institution}</p>
-                        <div className="flex items-center gap-3 text-[11px] text-slate-400 font-mono">
-                          <span>{sq.items?.length || 0} renglones</span>
-                          <span>Total: <strong className="text-emerald-400">${(sq.totals?.totalCotizado || 0).toFixed(2)}</strong></span>
-                          <span>Utilidad: <strong className="text-teal-400">+${(sq.totals?.utilidadBruta || 0).toFixed(2)}</strong></span>
-                          <span>Margen: <strong className="text-slate-200">{(sq.totals?.margenRealPct || 0).toFixed(1)}%</strong></span>
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <Button
-                          size="sm"
-                          onClick={() => handleLoadSavedQuote(sq)}
-                          className="h-8 text-xs bg-emerald-600 hover:bg-emerald-500 text-white font-bold gap-1"
-                        >
-                          <CheckCircle2 className="h-3.5 w-3.5" /> Abrir / Editar
-                        </Button>
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          onClick={() => handleDuplicateSavedQuote(sq)}
-                          className="h-8 text-xs bg-slate-900 border-slate-700 hover:bg-slate-800 text-slate-200 gap-1"
-                          title="Crear una copia con nuevo número"
-                        >
-                          <Copy className="h-3.5 w-3.5" /> Duplicar
-                        </Button>
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          onClick={() => handleDeleteSavedQuote(sq.quoteNumber)}
-                          className="h-8 w-8 text-slate-400 hover:text-rose-400 hover:bg-rose-500/10"
-                          title="Eliminar cotización"
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </Button>
-                      </div>
-                    </div>
-                  ))}
-              </div>
-            )}
-          </ScrollArea>
-
-          <DialogFooter className="pt-3 border-t border-slate-800">
-            <Button variant="outline" size="sm" onClick={() => setIsHistoryOpen(false)} className="bg-slate-950 border-slate-700 text-slate-300">
-              Cerrar
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      {/* MODAL: CATÁLOGO RÁPIDO DE PRODUCTOS */}
-      <Dialog open={isCatalogOpen} onOpenChange={setIsCatalogOpen}>
-        <DialogContent className="sm:max-w-[750px] w-[95vw] max-h-[85vh] flex flex-col bg-slate-900 border-slate-800 text-slate-100">
-          <DialogHeader className="pb-3 border-b border-slate-800">
-            <DialogTitle className="flex items-center gap-2 text-lg font-bold text-white">
-              <Package className="h-5 w-5 text-emerald-400" />
-              Catálogo de Productos Registrados ({productCatalog.length})
-            </DialogTitle>
-          </DialogHeader>
-
-          <div className="py-2">
-            <div className="relative">
-              <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
-              <Input
-                value={catalogSearch}
-                onChange={e => setCatalogSearch(e.target.value)}
-                placeholder="Buscar pintura, acabado, presentación o código..."
-                className="pl-9 bg-slate-950 border-slate-800 text-slate-100 text-xs h-9"
-              />
-            </div>
-          </div>
-
-          <ScrollArea className="flex-1 max-h-[380px] pr-2">
-            {productCatalog.length === 0 ? (
-              <div className="py-12 text-center text-slate-400 text-xs">
-                No se encontraron productos previos en inventario o proyectos.
-              </div>
-            ) : (
-              <div className="space-y-1.5">
-                {productCatalog
-                  .filter(p => {
-                    if (!catalogSearch.trim()) return true
-                    const q = catalogSearch.toLowerCase()
-                    return p.description.toLowerCase().includes(q) || p.code.toLowerCase().includes(q)
-                  })
-                  .slice(0, 60)
-                  .map((prod, idx) => (
-                    <div
-                      key={idx}
-                      className="p-2.5 rounded-lg bg-slate-950 border border-slate-800 hover:border-emerald-500/40 flex items-center justify-between gap-3"
-                    >
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                          <Badge variant="outline" className="text-[9px] font-mono border-slate-700 text-emerald-400">
-                            {prod.code}
-                          </Badge>
-                          <span className="text-[10px] text-slate-400">{prod.unit}</span>
-                          <span className="text-[10px] text-slate-500">• {prod.source}</span>
-                        </div>
-                        <p className="text-xs font-bold text-slate-100 truncate mt-0.5">{prod.description}</p>
-                      </div>
-                      <div className="flex items-center gap-2 shrink-0">
-                        {prod.suggestedPrice > 0 && (
-                          <span className="text-xs font-mono text-emerald-400 font-bold">
-                            ${prod.suggestedPrice.toFixed(2)}
-                          </span>
-                        )}
-                        <Button
-                          size="sm"
-                          onClick={() => {
-                            const nextNum = items.length + 1
-                            setItems(prev => [
-                              ...prev,
-                              {
-                                id: `item-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-                                code: `Renglón ${nextNum}`,
-                                description: prod.description,
-                                unit: prod.unit || "Galón",
-                                costoLista: prod.suggestedPrice || 0,
-                                precioPublico: prod.suggestedPrice > 0 ? Number((prod.suggestedPrice / 0.70).toFixed(2)) : 0,
-                                isSpecialQuote: false,
-                                divisor: 0.79,
-                                quantity: 1,
-                              }
-                            ])
-                            toast({ title: "Producto agregado", description: prod.description })
-                          }}
-                          className="h-7 text-[11px] bg-emerald-600 hover:bg-emerald-500 text-white font-bold gap-1"
-                        >
-                          <Plus className="h-3 w-3" /> Agregar
-                        </Button>
-                      </div>
-                    </div>
-                  ))}
-              </div>
-            )}
-          </ScrollArea>
-
-          <DialogFooter className="pt-3 border-t border-slate-800">
-            <Button variant="outline" size="sm" onClick={() => setIsCatalogOpen(false)} className="bg-slate-950 border-slate-700 text-slate-300">
-              Cerrar
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
     </AppLayout>
   )
 }
