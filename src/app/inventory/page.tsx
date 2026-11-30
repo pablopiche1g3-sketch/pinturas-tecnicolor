@@ -122,12 +122,22 @@ export default function InventoryPage() {
           currentItems.push(newItem)
         }
 
-        const newSubtotal = currentItems.reduce((sum, item) => sum + (item.lineTotal || 0), 0)
-        const newTotal = newSubtotal + (existingTx.taxAmount || 0) - (existingTx.retentionAmount || 0) + (existingTx.perceptionAmount || 0)
+        const newSubtotal = Number(currentItems.reduce((sum, item) => sum + (item.lineTotal || 0), 0).toFixed(2))
+        const isCcfOrNc = existingTx.documentType === '03' || existingTx.documentType === '05'
+        const isFcf = existingTx.documentType === '01'
+        const newTax = isCcfOrNc
+          ? Number((newSubtotal * 0.13).toFixed(2))
+          : (isFcf ? Number((newSubtotal - newSubtotal / 1.13).toFixed(2)) : 0)
+        const newTotal = Number((
+          (isCcfOrNc ? newSubtotal + newTax : newSubtotal) -
+          (existingTx.retentionAmount || 0) +
+          (existingTx.perceptionAmount || 0)
+        ).toFixed(2))
 
         updateTransaction(db, existingTx.id, {
           items: currentItems,
           subtotal: newSubtotal,
+          taxAmount: newTax,
           totalAmount: newTotal,
           costBasis: newTotal
         })

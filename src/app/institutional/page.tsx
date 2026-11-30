@@ -461,8 +461,37 @@ export default function InstitutionalModule() {
     return progressByProjectMap.get(`${projectId}::${ep.code}||${ep.description}`) || 0;
   }, [progressByProjectMap]);
 
+  // Calcula IVA (13% El Salvador) y Total según normativa oficial de Hacienda (DTE V3):
+  // - CCF (03) y Nota de Crédito (05): líneas netas SIN IVA -> se suma +13% IVA.
+  // - Factura Consumidor Final (01): líneas YA INCLUYEN el 13% IVA -> IVA informativo = subtotal - subtotal/1.13 (NO se suma al total).
+  // - Sujeto Excluido (14), Traslados internos y Remisiones: 0% IVA.
+  const computeElSalvadorDteTotals = React.useCallback((
+    documentType: string | undefined,
+    subtotal: number,
+    retention: number = 0,
+    perception: number = 0
+  ) => {
+    const docType = (documentType || '03').trim();
+    const cleanSub = Number((Number(subtotal) || 0).toFixed(2));
+    const cleanRet = Number((Number(retention) || 0).toFixed(2));
+    const cleanPerc = Number((Number(perception) || 0).toFixed(2));
+
+    if (docType === '03' || docType === '05') {
+      const taxAmount = Number((cleanSub * 0.13).toFixed(2));
+      const totalAmount = Number((cleanSub + taxAmount - cleanRet + cleanPerc).toFixed(2));
+      return { subtotal: cleanSub, taxAmount, totalAmount, isTaxIncludedInLines: false };
+    }
+    if (docType === '01') {
+      const taxAmount = Number((cleanSub - cleanSub / 1.13).toFixed(2));
+      const totalAmount = Number((cleanSub - cleanRet + cleanPerc).toFixed(2));
+      return { subtotal: cleanSub, taxAmount, totalAmount, isTaxIncludedInLines: true };
+    }
+    const totalAmount = Number((cleanSub - cleanRet + cleanPerc).toFixed(2));
+    return { subtotal: cleanSub, taxAmount: 0, totalAmount, isTaxIncludedInLines: false };
+  }, []);
+
   // Factor de IVA (13% El Salvador) para líneas de DTE cuyo cuerpo viene SIN IVA (CCF 03 y NC 05).
-  // Facturas Consumidor Final (01) ya incluyen IVA en sus líneas, por lo que devuelven 1.
+  // Facturas Consumidor Final (01) ya incluyen IVA en sus líneas, y Sujeto Excluido (14) es 0%, por lo que devuelven 1.
   const getTxItemTaxMultiplier = React.useCallback((tx: Transaction | undefined | null): number => {
     if (!tx) return 1;
     const absSub = Math.abs(Number(tx.subtotal) || 0);
@@ -470,12 +499,21 @@ export default function InstitutionalModule() {
     const absTot = Math.abs(Number(tx.totalAmount) || 0);
 
     if (tx.documentType === '03' || tx.documentType === '05') {
-      if (absSub > 0 && absTax > 0) return 1 + absTax / absSub;
-      if (absSub > 0 && absTot > absSub * 1.05) return absTot / absSub;
+      if (absSub > 0 && absTax > 0) {
+        const rate = absTax / absSub;
+        // En El Salvador la tasa legal de IVA es exactamente 13% (puede ser menor si mezcla ítems exentos, nunca > 13%).
+        // Si un registro histórico tuviera taxAmount desfasado por ítems excluidos, lo acotamos al 13% legal.
+        return 1 + (rate > 0.135 ? 0.13 : rate);
+      }
+      if (absSub > 0 && absTot > absSub * 1.05) {
+        const rate = (absTot - absSub) / absSub;
+        return 1 + (rate > 0.135 ? 0.13 : rate);
+      }
       return tx.documentType === '03' ? 1.13 : 1;
     }
     if (tx.documentType === 'internal' && absSub > 0 && absTax > 0) {
-      return 1 + absTax / absSub;
+      const rate = absTax / absSub;
+      return 1 + (rate > 0.135 ? 0.13 : rate);
     }
     return 1;
   }, []);
@@ -1242,14 +1280,20 @@ export default function InstitutionalModule() {
           });
         });
 
-        const newSubtotal = mergedItems.reduce((sum, i) => sum + (i.lineTotal || 0), 0);
-        const newTotal = newSubtotal + (primaryTx.taxAmount || 0) - (primaryTx.retentionAmount || 0) + (primaryTx.perceptionAmount || 0);
+        const newSubtotal = Number(mergedItems.reduce((sum, i) => sum + (i.lineTotal || 0), 0).toFixed(2));
+        const mergedTotals = computeElSalvadorDteTotals(
+          primaryTx.documentType,
+          newSubtotal,
+          primaryTx.retentionAmount || 0,
+          primaryTx.perceptionAmount || 0
+        );
 
         updateTransaction(db, primaryTx.id, {
           items: mergedItems,
-          subtotal: newSubtotal,
-          totalAmount: newTotal,
-          costBasis: newTotal
+          subtotal: mergedTotals.subtotal,
+          taxAmount: mergedTotals.taxAmount,
+          totalAmount: mergedTotals.totalAmount,
+          costBasis: mergedTotals.totalAmount
         });
 
         extraTxs.forEach(tx => {
@@ -2599,11 +2643,28 @@ export default function InstitutionalModule() {
           ? res.tributos.find((t: any) => String(t?.codigo) === '20')
           : null
 
-        const subtotal = Number(res.totalGravada ?? res.subTotal ?? res.subTotalVentas ?? items.reduce((a, b) => a + b.lineTotal, 0)) || 0
-        const taxAmount = Number(ivaTributo?.valor ?? res.totalIva ?? 0) || 0
+        const sumItems = Number(items.reduce((a, b) => a + b.lineTotal, 0).toFixed(2))
+        const totalGravada = Number(res.totalGravada ?? 0) || 0
+        const totalExenta = Number(res.totalExenta ?? 0) || 0
+        const totalNoSuj = Number(res.totalNoSuj ?? 0) || 0
+        const sumResumenParts = Number((totalGravada + totalExenta + totalNoSuj).toFixed(2))
+
+        const subtotal = Number(
+          (sumResumenParts > 0 ? sumResumenParts : (res.subTotalVentas ?? res.subTotal ?? sumItems)) || 0
+        )
+        const rawTax = ivaTributo?.valor ?? res.totalIva
+        const taxAmount = rawTax !== undefined && rawTax !== null
+          ? (Number(rawTax) || 0)
+          : (docType === '03' || docType === '05'
+            ? Number((totalGravada > 0 ? totalGravada * 0.13 : subtotal * 0.13).toFixed(2))
+            : (docType === '01' ? Number((subtotal - subtotal / 1.13).toFixed(2)) : 0))
         const retentionAmount = Number(res.ivaRete1 ?? 0) || 0
         const perceptionAmount = Number(res.ivaPerci1 ?? 0) || 0
-        const totalAmount = Number(res.totalPagar ?? res.montoTotalOperacion ?? (subtotal + taxAmount)) || 0
+        // En El Salvador: FCF (01) ya incluye 13% IVA en sus líneas (NO se vuelve a sumar taxAmount al total)
+        const fallbackTotal = (docType === '03' || docType === '05')
+          ? Number((subtotal + taxAmount - retentionAmount + perceptionAmount).toFixed(2))
+          : Number((subtotal - retentionAmount + perceptionAmount).toFixed(2))
+        const totalAmount = Number(res.totalPagar ?? res.montoTotalOperacion ?? fallbackTotal) || 0
 
         // Verificar duplicados contra transacciones existentes o dentro del mismo lote
         const docKey = (docNum || ctrlNum).toLowerCase()
@@ -2913,11 +2974,37 @@ export default function InstitutionalModule() {
     }
 
     if (validItems.length > 0) {
-      const subtotal = validItems.reduce((acc, curr) => acc + curr.lineTotal, 0)
-      const tax = mappedData.taxAmount || (subtotal * 0.13)
-      const retention = mappedData.retentionAmount || 0
-      const perception = mappedData.perceptionAmount || 0
-      const total = mappedData.totalAmount || (subtotal + tax - retention + perception)
+      const docType = (mappedData.documentType || '03').trim()
+      const subtotal = Number(validItems.reduce((acc, curr) => acc + curr.lineTotal, 0).toFixed(2))
+      const rawSubtotalAll = Number(rawItems.reduce((acc, curr) => acc + (curr.lineTotal || ((curr.quantity || 1) * (curr.unitPrice || 0))), 0).toFixed(2))
+      const isPartialSplit = orphanItems.length > 0 && rawSubtotalAll > 0
+      const ratio = isPartialSplit ? subtotal / rawSubtotalAll : 1
+
+      const retention = Number(((mappedData.retentionAmount || 0) * ratio).toFixed(2))
+      const perception = Number(((mappedData.perceptionAmount || 0) * ratio).toFixed(2))
+
+      let tax: number
+      let total: number
+      if (isPartialSplit) {
+        // Si parte de la factura se envió a Inventario Global, recalculamos IVA 13% y Total solo sobre los ítems del proyecto
+        const calc = computeElSalvadorDteTotals(docType, subtotal, retention, perception)
+        tax = calc.taxAmount
+        total = calc.totalAmount
+      } else {
+        // Factura íntegra: respetamos los montos oficiales del DTE de Hacienda (con respaldo normativo El Salvador 13%)
+        const calc = computeElSalvadorDteTotals(docType, subtotal, retention, perception)
+        tax = mappedData.taxAmount !== undefined && mappedData.taxAmount !== null
+          ? Number(mappedData.taxAmount)
+          : calc.taxAmount
+        if (mappedData.totalAmount && mappedData.totalAmount > 0) {
+          total = Number(mappedData.totalAmount)
+        } else if (docType === '03' || docType === '05') {
+          total = Number((subtotal + tax - retention + perception).toFixed(2))
+        } else {
+          // En FCF (01) el subtotal ya incluye el 13% IVA; en Sujeto Excluido (14) el IVA es 0%
+          total = Number((subtotal - retention + perception).toFixed(2))
+        }
+      }
 
       addTransaction(db, {
         invoiceNumber: mappedData.invoiceNumber || `DTE-${Date.now()}`,
@@ -2927,7 +3014,7 @@ export default function InstitutionalModule() {
         entityName: supplier?.name || '',
         projectId: selectedProjectId,
         type: 'purchase',
-        documentType: mappedData.documentType || '03',
+        documentType: docType,
         items: validItems,
         subtotal,
         taxAmount: tax,
@@ -3032,17 +3119,21 @@ export default function InstitutionalModule() {
     if (!mappedData || !mappedData.items) return
     const updatedItems = mappedData.items.filter((_, i) => i !== idx)
     
-    // Recalculate totals based on remaining items
+    // Recalculate totals respecting El Salvador DTE rules (03/05 +13% IVA, 01 IVA incluido, 14 exento)
     const subtotal = updatedItems.reduce((acc, curr) => acc + (curr.lineTotal || 0), 0)
-    const tax = subtotal * 0.13
-    const total = subtotal + tax
+    const calc = computeElSalvadorDteTotals(
+      mappedData.documentType,
+      subtotal,
+      mappedData.retentionAmount || 0,
+      mappedData.perceptionAmount || 0
+    )
 
     setMappedData({
       ...mappedData,
       items: updatedItems,
-      subtotal,
-      taxAmount: tax,
-      totalAmount: total
+      subtotal: calc.subtotal,
+      taxAmount: calc.taxAmount,
+      totalAmount: calc.totalAmount
     })
     
     toast({
@@ -3059,7 +3150,7 @@ export default function InstitutionalModule() {
       if (i !== idx) return it
       const qty = newQty
       const price = it.unitPrice || 0
-      const total = qty * price
+      const total = Number((qty * price).toFixed(2))
       return {
         ...it,
         quantity: qty,
@@ -3067,17 +3158,21 @@ export default function InstitutionalModule() {
       }
     })
 
-    // Recalculate totals based on new quantities
+    // Recalculate totals respecting El Salvador DTE rules (03/05 +13% IVA, 01 IVA incluido, 14 exento)
     const subtotal = updatedItems.reduce((acc, curr) => acc + (curr.lineTotal || 0), 0)
-    const tax = subtotal * 0.13
-    const total = subtotal + tax
+    const calc = computeElSalvadorDteTotals(
+      mappedData.documentType,
+      subtotal,
+      mappedData.retentionAmount || 0,
+      mappedData.perceptionAmount || 0
+    )
 
     setMappedData({
       ...mappedData,
       items: updatedItems,
-      subtotal,
-      taxAmount: tax,
-      totalAmount: total
+      subtotal: calc.subtotal,
+      taxAmount: calc.taxAmount,
+      totalAmount: calc.totalAmount
     })
   }
 
@@ -3210,11 +3305,20 @@ export default function InstitutionalModule() {
 
     const supplier = suppliers.find(s => s.id === manualPurchase.supplierId)
     const isGC = supplier?.isGranContribuyente || false
-    const isCCF = manualPurchase.documentType === '03'
-    const subtotal = manualItems.reduce((acc, curr) => acc + curr.lineTotal, 0)
-    const tax = subtotal * 0.13
-    const perception = isGC && isCCF && subtotal >= 100 ? subtotal * 0.01 : 0
-    const total = subtotal + tax + perception
+    const docType = (manualPurchase.documentType || '03').trim()
+    const isCCF = docType === '03'
+    const isNC = docType === '05'
+    const rawSubtotal = Number(manualItems.reduce((acc, curr) => acc + curr.lineTotal, 0).toFixed(2))
+    const perception = isGC && isCCF && rawSubtotal >= 100 ? Number((rawSubtotal * 0.01).toFixed(2)) : 0
+    const calc = computeElSalvadorDteTotals(docType, rawSubtotal, 0, perception)
+    const sign = isNC ? -1 : 1
+    const finalItems = isNC
+      ? manualItems.map(it => ({
+          ...it,
+          quantity: -Math.abs(it.quantity),
+          lineTotal: -Math.abs(it.lineTotal),
+        }))
+      : manualItems
 
     addTransaction(db, {
       invoiceNumber: manualPurchase.codigoGeneracion,
@@ -3224,18 +3328,18 @@ export default function InstitutionalModule() {
       entityName: supplier?.name || '',
       projectId: selectedProjectId,
       type: 'purchase',
-      documentType: manualPurchase.documentType,
-      items: manualItems,
-      subtotal,
-      taxAmount: tax,
+      documentType: docType,
+      items: finalItems,
+      subtotal: Number((calc.subtotal * sign).toFixed(2)),
+      taxAmount: Number((calc.taxAmount * sign).toFixed(2)),
       retentionAmount: 0,
-      perceptionAmount: perception,
-      totalAmount: total,
-      costBasis: total,
+      perceptionAmount: Number((perception * sign).toFixed(2)),
+      totalAmount: Number((calc.totalAmount * sign).toFixed(2)),
+      costBasis: Number((calc.totalAmount * sign).toFixed(2)),
       gain: 0
     })
     setManualItems([])
-    toast({ title: "Compra Manual Guardada" })
+    toast({ title: isNC ? "Nota de Crédito Manual Guardada" : "Compra Manual Guardada" })
   }
 
   const handleSaveInternalTransfer = async () => {
@@ -3297,17 +3401,21 @@ export default function InstitutionalModule() {
 
     const customer = entities.find(e => e.id === currentProject.customerId)
     const isGC = customer?.isGranContribuyente || false
-    const isCCF = (mappedData.documentType || '01') === '03'
+    const docType = (mappedData.documentType || '01').trim()
+    const isCCF = docType === '03' || docType === '05'
     const subtotal = mappedData.subtotal || 0
-    const tax = mappedData.taxAmount || 0
+    const defaultCalc = computeElSalvadorDteTotals(docType, subtotal)
+    const tax = mappedData.taxAmount !== undefined && mappedData.taxAmount !== null
+      ? Number(mappedData.taxAmount)
+      : defaultCalc.taxAmount
     const parsedRetention = mappedData.retentionAmount || 0
     const calculatedRetention = parsedRetention > 0 
       ? parsedRetention 
-      : (isGC && isCCF && subtotal >= 100 ? subtotal * 0.01 : 0)
+      : (isGC && docType === '03' && subtotal >= 100 ? Number((subtotal * 0.01).toFixed(2)) : 0)
     const perception = mappedData.perceptionAmount || 0
     const adjustedTotal = mappedData.totalAmount && parsedRetention === calculatedRetention
       ? mappedData.totalAmount 
-      : (subtotal + tax - calculatedRetention + perception)
+      : Number(((isCCF ? subtotal + tax : subtotal) - calculatedRetention + perception).toFixed(2))
 
     addTransaction(db, {
       invoiceNumber: mappedData.invoiceNumber || `INV-${Date.now()}`,
@@ -3367,16 +3475,14 @@ export default function InstitutionalModule() {
       const subtotal = Number(cleanedItems.reduce((acc, item) => acc + item.lineTotal, 0).toFixed(2))
       const retentionAmount = Number(editingTransaction.retentionAmount) || 0
       const perceptionAmount = Number(editingTransaction.perceptionAmount) || 0
-      let taxAmount = Number(editingTransaction.taxAmount) || 0
-      let totalAmount = subtotal
-
-      if (editingTransaction.documentType === '03' || editingTransaction.documentType === '05') {
-        taxAmount = Number((subtotal * 0.13).toFixed(2))
-        totalAmount = Number((subtotal + taxAmount - retentionAmount + perceptionAmount).toFixed(2))
-      } else {
-        taxAmount = 0
-        totalAmount = Number((subtotal - retentionAmount + perceptionAmount).toFixed(2))
-      }
+      const calc = computeElSalvadorDteTotals(
+        editingTransaction.documentType,
+        subtotal,
+        retentionAmount,
+        perceptionAmount
+      )
+      const taxAmount = calc.taxAmount
+      const totalAmount = calc.totalAmount
 
       const updatedTx: Partial<Transaction> = {
         ...editingTransaction,
@@ -4940,9 +5046,37 @@ export default function InstitutionalModule() {
                             );
                           })()}
 
-                          <div className="bg-muted p-3 rounded-lg border text-xs">
-                            <div className="flex justify-between"><span>IVA (13%):</span><span className="font-bold">${mappedData.taxAmount?.toFixed(2)}</span></div>
-                            <div className="flex justify-between text-base font-black border-t mt-2 pt-2"><span>TOTAL:</span><span>${mappedData.totalAmount?.toFixed(2)}</span></div>
+                          <div className="bg-muted p-3 rounded-lg border text-xs space-y-1">
+                            <div className="flex justify-between">
+                              <span>{mappedData.documentType === '01' ? 'Subtotal (IVA inc.):' : 'Subtotal (Neto):'}</span>
+                              <span className="font-mono">${(mappedData.subtotal || 0).toFixed(2)}</span>
+                            </div>
+                            <div className="flex justify-between">
+                              <span>
+                                {mappedData.documentType === '01'
+                                  ? 'IVA (13% incluido en precio):'
+                                  : mappedData.documentType === '14'
+                                  ? 'IVA (Sujeto Excluido 0%):'
+                                  : 'IVA (13%):'}
+                              </span>
+                              <span className="font-bold font-mono">${(mappedData.taxAmount || 0).toFixed(2)}</span>
+                            </div>
+                            {(mappedData.perceptionAmount || 0) > 0 && (
+                              <div className="flex justify-between text-emerald-600 font-semibold">
+                                <span>Percepción IVA (1%):</span>
+                                <span className="font-mono">+${(mappedData.perceptionAmount || 0).toFixed(2)}</span>
+                              </div>
+                            )}
+                            {(mappedData.retentionAmount || 0) > 0 && (
+                              <div className="flex justify-between text-rose-600 font-semibold">
+                                <span>Retención IVA (1%):</span>
+                                <span className="font-mono">-${(mappedData.retentionAmount || 0).toFixed(2)}</span>
+                              </div>
+                            )}
+                            <div className="flex justify-between text-base font-black border-t mt-2 pt-2">
+                              <span>TOTAL:</span>
+                              <span className="font-mono">${(mappedData.totalAmount || 0).toFixed(2)}</span>
+                            </div>
                           </div>
                           {!(mappedData.documentType === '05' || (mappedData as any).isCreditNote) ? (
                             <Button className="w-full bg-primary font-bold" onClick={handleSavePurchase}>Confirmar Ingreso Unificado al Proyecto</Button>
@@ -5252,9 +5386,10 @@ export default function InstitutionalModule() {
                           <Select value={manualPurchase.documentType} onValueChange={v => setManualPurchase({...manualPurchase, documentType: v})}>
                             <SelectTrigger><SelectValue placeholder="Tipo Documento" /></SelectTrigger>
                             <SelectContent>
-                              <SelectItem value="03">Crédito Fiscal (CCF)</SelectItem>
-                              <SelectItem value="01">Factura Consumidor (FAC)</SelectItem>
-                              <SelectItem value="05">Nota de Crédito (NC)</SelectItem>
+                              <SelectItem value="03">Crédito Fiscal (CCF - Precios sin IVA + 13%)</SelectItem>
+                              <SelectItem value="01">Factura Consumidor (FCF - IVA 13% incluido)</SelectItem>
+                              <SelectItem value="05">Nota de Crédito (NC - Descuento + 13% IVA)</SelectItem>
+                              <SelectItem value="14">Sujeto Excluido (FSE - Exento 0% IVA)</SelectItem>
                             </SelectContent>
                           </Select>
                        </div>
@@ -5348,26 +5483,47 @@ export default function InstitutionalModule() {
                        {(() => {
                          const supplier = suppliers.find(s => s.id === manualPurchase.supplierId)
                          const isGC = supplier?.isGranContribuyente || false
-                         const isCCF = manualPurchase.documentType === '03'
-                         const subtotal = manualItems.reduce((acc, curr) => acc + curr.lineTotal, 0)
-                         const tax = subtotal * 0.13
-                         const perception = isGC && isCCF && subtotal >= 100 ? subtotal * 0.01 : 0
-                         const total = subtotal + tax + perception
+                         const docType = (manualPurchase.documentType || '03').trim()
+                         const isCCF = docType === '03'
+                         const isFCF = docType === '01'
+                         const isNC = docType === '05'
+                         const isFSE = docType === '14'
+                         const rawSubtotal = Number(manualItems.reduce((acc, curr) => acc + curr.lineTotal, 0).toFixed(2))
+                         const perception = isGC && isCCF && rawSubtotal >= 100 ? Number((rawSubtotal * 0.01).toFixed(2)) : 0
+                         const calc = computeElSalvadorDteTotals(docType, rawSubtotal, 0, perception)
+                         const prefix = isNC ? '-' : ''
 
                          return (
                            <div className="p-3 bg-muted rounded-xl space-y-1.5 text-[11px] border border-border/60">
-                             <div className="flex justify-between"><span>Subtotal:</span><span>${subtotal.toFixed(2)}</span></div>
-                             <div className="flex justify-between"><span>IVA (13%):</span><span>${tax.toFixed(2)}</span></div>
+                             <div className="flex justify-between">
+                               <span>{isFCF ? 'Subtotal (IVA 13% incluido):' : 'Subtotal (Neto):'}</span>
+                               <span className="font-mono">{prefix}${calc.subtotal.toFixed(2)}</span>
+                             </div>
+                             <div className="flex justify-between">
+                               <span>
+                                 {isFCF
+                                   ? 'IVA (13% incluido):'
+                                   : isFSE
+                                   ? 'IVA (Exento 0%):'
+                                   : 'IVA (13% El Salvador):'}
+                               </span>
+                               <span className="font-mono">{isFCF ? '' : prefix}${calc.taxAmount.toFixed(2)}</span>
+                             </div>
                              {perception > 0 && (
                                <div className="flex justify-between text-green-600 font-bold">
                                  <span>Percepción IVA (1%):</span>
-                                 <span>+${perception.toFixed(2)}</span>
+                                 <span className="font-mono">+${perception.toFixed(2)}</span>
                                </div>
                              )}
                              <div className="flex justify-between text-sm font-black border-t mt-2 pt-2 text-foreground">
-                               <span>Total Compra:</span>
-                               <span>${total.toFixed(2)}</span>
+                               <span>{isNC ? 'Total Descuento (NC):' : 'Total Compra:'}</span>
+                               <span className={cn("font-mono", isNC && "text-amber-600")}>{prefix}${calc.totalAmount.toFixed(2)}</span>
                              </div>
+                             {isFCF && (
+                               <div className="text-[9px] text-muted-foreground italic border-t pt-1.5 mt-1 border-dotted">
+                                 * En Factura Consumidor Final (01) de El Salvador los precios ya incluyen el 13% de IVA (no se vuelve a sumar).
+                               </div>
+                             )}
                              {perception > 0 && (
                                <div className="text-[9px] text-muted-foreground italic border-t pt-1.5 mt-1 border-dotted">
                                  * Sujeto a Percepción del 1% IVA (Hacienda El Salvador) porque el proveedor es Gran Contribuyente.
@@ -6483,21 +6639,26 @@ export default function InstitutionalModule() {
                            {(() => {
                              const customer = entities.find(e => e.id === currentProject?.customerId)
                              const isGC = customer?.isGranContribuyente || false
-                             const isCCF = (mappedData.documentType || '01') === '03'
+                             const docType = (mappedData.documentType || '01').trim()
+                             const isCCF = docType === '03' || docType === '05'
+                             const isFCF = docType === '01'
                              const subtotal = mappedData.subtotal || 0
-                             const tax = mappedData.taxAmount !== undefined ? mappedData.taxAmount : (isCCF ? subtotal * 0.13 : 0)
+                             const defaultCalc = computeElSalvadorDteTotals(docType, subtotal)
+                             const tax = mappedData.taxAmount !== undefined && mappedData.taxAmount !== null
+                               ? Number(mappedData.taxAmount)
+                               : defaultCalc.taxAmount
                              const parsedRetention = mappedData.retentionAmount || 0
                              const calculatedRetention = parsedRetention > 0 
                                ? parsedRetention 
-                               : (isGC && isCCF && subtotal >= 100 ? subtotal * 0.01 : 0)
+                               : (isGC && docType === '03' && subtotal >= 100 ? Number((subtotal * 0.01).toFixed(2)) : 0)
                              const perception = mappedData.perceptionAmount || 0
-                             const adjustedTotal = mappedData.totalAmount || (subtotal + tax - calculatedRetention + perception)
+                             const adjustedTotal = mappedData.totalAmount || Number(((isCCF ? subtotal + tax : subtotal) - calculatedRetention + perception).toFixed(2))
 
                              return (
                                <>
                                  <div className="p-4 bg-muted rounded-xl space-y-2 text-xs">
-                                    <div className="flex justify-between"><span>Subtotal:</span><span>${subtotal.toFixed(2)}</span></div>
-                                    <div className="flex justify-between"><span>IVA (13%):</span><span>${tax.toFixed(2)}</span></div>
+                                    <div className="flex justify-between"><span>{isFCF ? 'Subtotal (IVA inc.):' : 'Subtotal:'}</span><span>${subtotal.toFixed(2)}</span></div>
+                                    <div className="flex justify-between"><span>{isFCF ? 'IVA (13% incluido):' : 'IVA (13%):'}</span><span>${tax.toFixed(2)}</span></div>
                                     {calculatedRetention > 0 && (
                                       <div className="flex justify-between text-red-500 font-medium animate-in fade-in duration-300">
                                         <span>Retención IVA (1%):</span>
@@ -6739,11 +6900,11 @@ export default function InstitutionalModule() {
                 <div className="flex justify-end">
                   <div className="w-[250px] space-y-1.5 border border-border p-3 rounded-lg bg-muted/30 text-[11px]">
                     <div className="flex justify-between text-muted-foreground">
-                      <span>Subtotal:</span>
+                      <span>{viewingInvoice.documentType === '01' ? 'Subtotal (IVA inc.):' : 'Subtotal:'}</span>
                       <span className="text-foreground">${viewingInvoice.subtotal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
                     </div>
                     <div className="flex justify-between text-muted-foreground">
-                      <span>IVA (13%):</span>
+                      <span>{viewingInvoice.documentType === '01' ? 'IVA (13% incluido):' : 'IVA (13%):'}</span>
                       <span className="text-foreground">${viewingInvoice.taxAmount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
                     </div>
                     {viewingInvoice.retentionAmount && viewingInvoice.retentionAmount > 0 && (
@@ -6814,10 +6975,12 @@ export default function InstitutionalModule() {
                 0
               );
               const isCcfOrNc = editingTransaction.documentType === '03' || editingTransaction.documentType === '05';
-              const liveTax = isCcfOrNc ? liveSubtotal * 0.13 : 0;
+              const isFcf = editingTransaction.documentType === '01';
               const ret = Number(editingTransaction.retentionAmount) || 0;
               const perc = Number(editingTransaction.perceptionAmount) || 0;
-              const liveTotal = liveSubtotal + liveTax - ret + perc;
+              const liveCalc = computeElSalvadorDteTotals(editingTransaction.documentType, liveSubtotal, ret, perc);
+              const liveTax = liveCalc.taxAmount;
+              const liveTotal = liveCalc.totalAmount;
 
               return (
                 <>
@@ -7015,14 +7178,14 @@ export default function InstitutionalModule() {
 
                     <div className="w-full sm:w-[270px] space-y-1.5 border border-border p-3 rounded-lg bg-muted/30 text-[11px]">
                       <div className="flex justify-between text-muted-foreground">
-                        <span>Subtotal:</span>
+                        <span>{isFcf ? 'Subtotal (IVA inc.):' : 'Subtotal:'}</span>
                         <span className="text-foreground font-mono">
                           ${liveSubtotal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                         </span>
                       </div>
-                      {isCcfOrNc && (
+                      {(isCcfOrNc || isFcf) && (
                         <div className="flex justify-between text-muted-foreground">
-                          <span>IVA (13%):</span>
+                          <span>{isFcf ? 'IVA (13% incluido):' : 'IVA (13%):'}</span>
                           <span className="text-foreground font-mono">
                             ${liveTax.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                           </span>

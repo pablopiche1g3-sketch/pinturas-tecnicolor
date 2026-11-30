@@ -84,11 +84,29 @@ function tryParseOfficialHaciendaDte(raw: any): AiJsonKeyMapperOutput | null {
     };
   });
 
-  const subtotal = Number(res.totalGravada ?? res.subTotal ?? res.subTotalVentas ?? 0) || 0;
-  const taxAmount = Number(ivaTributo?.valor ?? res.totalIva ?? 0) || 0;
+  const sumItems = Number(items.reduce((acc: number, it: any) => acc + (Number(it.lineTotal) || 0), 0).toFixed(2));
+  const totalGravada = Number(res.totalGravada ?? 0) || 0;
+  const totalExenta = Number(res.totalExenta ?? 0) || 0;
+  const totalNoSuj = Number(res.totalNoSuj ?? 0) || 0;
+  const sumResumenParts = Number((totalGravada + totalExenta + totalNoSuj).toFixed(2));
+
+  const subtotal = Number(
+    (sumResumenParts > 0 ? sumResumenParts : (res.subTotalVentas ?? res.subTotal ?? sumItems)) || 0
+  );
+  const rawTax = ivaTributo?.valor ?? res.totalIva;
+  const taxAmount = rawTax !== undefined && rawTax !== null
+    ? (Number(rawTax) || 0)
+    : (docType === '03' || docType === '05'
+      ? Number((totalGravada > 0 ? totalGravada * 0.13 : subtotal * 0.13).toFixed(2))
+      : (docType === '01' ? Number((subtotal - subtotal / 1.13).toFixed(2)) : 0));
   const retentionAmount = Number(res.ivaRete1 ?? 0) || 0;
   const perceptionAmount = Number(res.ivaPerci1 ?? 0) || 0;
-  const totalAmount = Number(res.totalPagar ?? res.montoTotalOperacion ?? (subtotal + taxAmount)) || 0;
+  // En El Salvador: FCF (01) ya incluye 13% IVA en sus líneas (NO se vuelve a sumar taxAmount al total);
+  // CCF (03) y NC (05) tienen líneas netas y SÍ suman el 13% IVA; Sujeto Excluido (14) tiene 0% IVA.
+  const fallbackTotal = (docType === '03' || docType === '05')
+    ? Number((subtotal + taxAmount - retentionAmount + perceptionAmount).toFixed(2))
+    : Number((subtotal - retentionAmount + perceptionAmount).toFixed(2));
+  const totalAmount = Number(res.totalPagar ?? res.montoTotalOperacion ?? fallbackTotal) || 0;
 
   let creditNoteReason: string | undefined;
   if (isCreditNote) {
