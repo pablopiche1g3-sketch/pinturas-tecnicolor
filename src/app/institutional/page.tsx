@@ -218,6 +218,10 @@ export default function InstitutionalModule() {
   })
   const [internalOcSearch, setInternalOcSearch] = React.useState('')
   const [detailConvertInputs, setDetailConvertInputs] = React.useState<Record<string, string>>({})
+  const [isLinkingInvoicePanelOpen, setIsLinkingInvoicePanelOpen] = React.useState(false)
+  const [linkInvoiceSearch, setLinkInvoiceSearch] = React.useState('')
+  const [linkInvoiceTxId, setLinkInvoiceTxId] = React.useState('')
+  const [linkItemFilter, setLinkItemFilter] = React.useState('')
 
   const [jsonInput, setJsonInput] = React.useState('')
   const [isProcessing, setIsProcessing] = React.useState(false)
@@ -3143,6 +3147,39 @@ export default function InstitutionalModule() {
     }
   }
 
+  // Vincular o desvincular manualmente uno o varios ítems de cualquier factura de compra a un renglón de la OC
+  const handleLinkInvoiceItemsToOc = async (
+    tx: Transaction,
+    itemIndices: number[],
+    targetOcCode: string
+  ) => {
+    if (!tx || !tx.items || itemIndices.length === 0) return
+    const indexSet = new Set(itemIndices)
+    const updatedItems = tx.items.map((it, idx) => {
+      if (!indexSet.has(idx)) return it
+      return {
+        ...it,
+        matchedProductCode: targetOcCode,
+      }
+    })
+    try {
+      await updateTransaction(db, tx.id, { items: updatedItems })
+      const isUnlink = targetOcCode === '__UNMATCHED__'
+      toast({
+        title: isUnlink
+          ? `🔓 ${itemIndices.length} ítem(s) desvinculado(s)`
+          : `🔗 ${itemIndices.length} ítem(s) vinculado(s) al Renglón [${targetOcCode}]`,
+        description: `Factura ${tx.invoiceNumber || 'S/N'} (${tx.entityName}) actualizada en Firestore.`,
+      })
+    } catch (err: any) {
+      toast({
+        title: "Error al actualizar vínculo",
+        description: err.message || "No se pudo guardar el cambio en la factura.",
+        variant: "destructive",
+      })
+    }
+  }
+
   const handleSaveManualPurchase = () => {
     if (!selectedProjectId || !manualPurchase.supplierId) return
     if (manualItems.length === 0) {
@@ -5887,6 +5924,27 @@ export default function InstitutionalModule() {
                                               >
                                                 <Pencil className="h-2.5 w-2.5" /> Editar
                                               </Button>
+                                              <Button
+                                                type="button"
+                                                variant="ghost"
+                                                size="sm"
+                                                className="h-5 px-1.5 text-[10px] text-blue-500 hover:text-blue-400 hover:bg-blue-500/10 gap-1 font-semibold"
+                                                onClick={() => {
+                                                  setLinkInvoiceTxId('')
+                                                  setLinkInvoiceSearch('')
+                                                  setLinkItemFilter('')
+                                                  setIsLinkingInvoicePanelOpen(true)
+                                                  setViewingProductDetail({
+                                                    code: row.ep.code,
+                                                    description: row.ep.description,
+                                                    expectedQty: row.ep.quantity,
+                                                    expectedPrice: row.ep.unitPrice,
+                                                  })
+                                                }}
+                                                title="Seleccionar manualmente una factura y sus ítems para vincularlos a este renglón"
+                                              >
+                                                <Link2 className="h-2.5 w-2.5" /> Vincular Factura
+                                              </Button>
                                               {row.isKit && (
                                                 <Badge variant="outline" className="text-[9px] py-0 px-1.5 border-indigo-500/40 text-indigo-600 dark:text-indigo-400 bg-indigo-500/10 gap-1 font-semibold">
                                                   <Layers className="h-2.5 w-2.5" />
@@ -6994,21 +7052,216 @@ export default function InstitutionalModule() {
         </DialogContent>
       </Dialog>
 
-      {/* Modal: Detalle de Entregas e Historial por Producto */}
-      <Dialog open={!!viewingProductDetail} onOpenChange={(open) => !open && setViewingProductDetail(null)}>
-        <DialogContent className="sm:max-w-[860px] w-[95vw] max-h-[85vh] overflow-y-auto">
+      {/* Modal: Detalle de Entregas e Historial por Producto + Vinculador Manual de Facturas/Ítems */}
+      <Dialog
+        open={!!viewingProductDetail}
+        onOpenChange={(open) => {
+          if (!open) {
+            setViewingProductDetail(null)
+            setIsLinkingInvoicePanelOpen(false)
+            setLinkInvoiceTxId('')
+            setLinkInvoiceSearch('')
+            setLinkItemFilter('')
+          }
+        }}
+      >
+        <DialogContent className="sm:max-w-[920px] w-[96vw] max-h-[88vh] overflow-y-auto">
           <DialogHeader>
-            <DialogTitle className="flex items-center gap-2 text-lg font-bold">
-              <Eye className="h-5 w-5 text-primary" />
-              Desglose de Productos Unificados, Compras y Entregas del Renglón
-            </DialogTitle>
-            <CardDescription className="text-xs">
-              {viewingProductDetail?.code ? `[${viewingProductDetail.code}] ` : ''}{viewingProductDetail?.description}
-            </CardDescription>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pr-6">
+              <div>
+                <DialogTitle className="flex items-center gap-2 text-lg font-bold">
+                  <Eye className="h-5 w-5 text-primary" />
+                  Desglose y Vinculación de Facturas del Renglón
+                </DialogTitle>
+                <CardDescription className="text-xs mt-0.5">
+                  {viewingProductDetail?.code ? `[${viewingProductDetail.code}] ` : ''}{viewingProductDetail?.description}
+                </CardDescription>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant={isLinkingInvoicePanelOpen ? "secondary" : "default"}
+                className="h-8 text-xs font-bold gap-1.5 shrink-0"
+                onClick={() => setIsLinkingInvoicePanelOpen(!isLinkingInvoicePanelOpen)}
+              >
+                <Link2 className="h-3.5 w-3.5" />
+                {isLinkingInvoicePanelOpen ? 'Ocultar Selector de Facturas' : '+ Seleccionar Factura / Ítem'}
+              </Button>
+            </div>
           </DialogHeader>
 
           {viewingProductDetail && currentProject && (
             <div className="space-y-4 text-xs">
+              {/* Panel Manual: Seleccionar cualquier factura del proyecto (aunque no esté vinculada) y elegir sus ítems */}
+              {isLinkingInvoicePanelOpen && (() => {
+                const allPurchaseTxs = projectTransactions.filter(t => t.type === 'purchase');
+                const txQuery = stripAccents(linkInvoiceSearch);
+                const filteredTxs = allPurchaseTxs.filter(tx => {
+                  if (!txQuery) return true;
+                  return (
+                    stripAccents(tx.entityName || '').includes(txQuery) ||
+                    stripAccents(tx.invoiceNumber || '').includes(txQuery) ||
+                    (tx.items || []).some(it => stripAccents(it.description || '').includes(txQuery))
+                  );
+                });
+                const selectedTx = allPurchaseTxs.find(t => t.id === linkInvoiceTxId);
+                const selectedTxTaxMult = getTxItemTaxMultiplier(selectedTx);
+                const itemQuery = stripAccents(linkItemFilter);
+                const selectedTxFilteredItems = selectedTx
+                  ? (selectedTx.items || [])
+                      .map((it, idx) => ({ it, idx }))
+                      .filter(({ it }) => {
+                        if (!itemQuery) return true;
+                        return (
+                          stripAccents(it.description || '').includes(itemQuery) ||
+                          stripAccents(it.code || '').includes(itemQuery)
+                        );
+                      })
+                  : [];
+
+                return (
+                  <div className="p-3.5 rounded-xl border-2 border-blue-500/40 bg-blue-500/5 space-y-3">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+                      <span className="font-bold text-xs text-blue-600 dark:text-blue-400 flex items-center gap-1.5">
+                        <Link2 className="h-4 w-4" />
+                        Vincular Factura e Ítem manualmente al Renglón [{viewingProductDetail.code}]
+                      </span>
+                      <span className="text-[10px] text-muted-foreground">
+                        {allPurchaseTxs.length} factura(s) de compra disponibles en el proyecto
+                      </span>
+                    </div>
+
+                    {/* Paso 1: Elegir factura (aunque aún no esté vinculada a este producto) */}
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <Input
+                        placeholder="Filtrar factura por proveedor, N° o producto..."
+                        value={linkInvoiceSearch}
+                        onChange={(e) => setLinkInvoiceSearch(e.target.value)}
+                        className="h-8 text-xs bg-background"
+                      />
+                      <select
+                        value={linkInvoiceTxId}
+                        onChange={(e) => {
+                          setLinkInvoiceTxId(e.target.value);
+                          setLinkItemFilter('');
+                        }}
+                        className="sm:col-span-2 h-8 text-xs rounded-md border bg-background px-2 text-foreground font-medium"
+                      >
+                        <option value="">-- 1. Selecciona la Factura de Compra del proyecto --</option>
+                        {filteredTxs.map(tx => (
+                          <option key={tx.id} value={tx.id}>
+                            {tx.entityName} | {tx.invoiceNumber} ({new Date(tx.issueDate).toLocaleDateString()}) — {(tx.items || []).length} ítem(s) • ${Number(tx.totalAmount || 0).toFixed(2)}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    {/* Paso 2: Mostrar TODOS los ítems de la factura elegida para seleccionar cuál(es) vincular */}
+                    {selectedTx && (
+                      <div className="space-y-2 pt-1">
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                          <Input
+                            placeholder="2. Filtrar ítem dentro de esta factura (ej. bota, talla, tornillo)..."
+                            value={linkItemFilter}
+                            onChange={(e) => setLinkItemFilter(e.target.value)}
+                            className="h-7 text-[11px] bg-background sm:max-w-xs"
+                          />
+                          {selectedTxFilteredItems.length > 1 && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              className="h-7 text-[10px] font-bold bg-blue-600 hover:bg-blue-700 text-white gap-1 shrink-0"
+                              onClick={() =>
+                                handleLinkInvoiceItemsToOc(
+                                  selectedTx,
+                                  selectedTxFilteredItems.map(x => x.idx),
+                                  viewingProductDetail.code
+                                )
+                              }
+                            >
+                              <Link2 className="h-3 w-3" />
+                              Vincular todos los visibles ({selectedTxFilteredItems.length}) a [{viewingProductDetail.code}]
+                            </Button>
+                          )}
+                        </div>
+
+                        <div className="border rounded-lg bg-card max-h-[230px] overflow-y-auto divide-y">
+                          {selectedTxFilteredItems.length === 0 ? (
+                            <div className="p-4 text-center text-muted-foreground italic text-[11px]">
+                              No hay ítems que coincidan con ese filtro en esta factura.
+                            </div>
+                          ) : (
+                            selectedTxFilteredItems.map(({ it, idx }) => {
+                              const currentMatched = getMatchingExpectedProduct(it, currentProject.expectedProducts);
+                              const isAlreadyHere =
+                                currentMatched &&
+                                (currentMatched.code === viewingProductDetail.code ||
+                                  currentMatched.description === viewingProductDetail.description);
+                              const netTotal = Number(it.lineTotal ?? ((it.quantity || 0) * (it.unitPrice || 0)));
+                              const realTotal = netTotal * selectedTxTaxMult;
+
+                              return (
+                                <div
+                                  key={idx}
+                                  className={cn(
+                                    "p-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px]",
+                                    isAlreadyHere && "bg-emerald-500/10"
+                                  )}
+                                >
+                                  <div className="min-w-0 flex-1 space-y-0.5">
+                                    <div className="font-semibold text-foreground truncate" title={it.description}>
+                                      {it.description}
+                                    </div>
+                                    <div className="flex flex-wrap items-center gap-2 text-[10px] text-muted-foreground font-mono">
+                                      <span>Cant: <strong className="text-foreground">{it.quantity}</strong></span>
+                                      <span>Total: <strong className="text-foreground">${realTotal.toFixed(2)}</strong>{selectedTxTaxMult > 1.001 ? ' (IVA inc.)' : ''}</span>
+                                      {isAlreadyHere ? (
+                                        <Badge className="bg-emerald-600 text-white text-[9px] py-0 px-1.5">
+                                          ✓ Ya vinculado aquí
+                                        </Badge>
+                                      ) : it.matchedProductCode === '__UNMATCHED__' || !currentMatched ? (
+                                        <Badge variant="outline" className="text-[9px] py-0 px-1.5 text-amber-600 border-amber-500/40">
+                                          Sin vincular
+                                        </Badge>
+                                      ) : (
+                                        <Badge variant="outline" className="text-[9px] py-0 px-1.5">
+                                          Actual: Renglón [{currentMatched.code}]
+                                        </Badge>
+                                      )}
+                                    </div>
+                                  </div>
+                                  <div className="shrink-0">
+                                    {isAlreadyHere ? (
+                                      <Button
+                                        type="button"
+                                        size="sm"
+                                        variant="outline"
+                                        className="h-7 px-2.5 text-[10px] font-bold border-rose-500/50 text-rose-500 hover:bg-rose-600 hover:text-white"
+                                        onClick={() => handleLinkInvoiceItemsToOc(selectedTx, [idx], '__UNMATCHED__')}
+                                      >
+                                        Quitar de aquí
+                                      </Button>
+                                    ) : (
+                                      <Button
+                                        type="button"
+                                        size="sm"
+                                        className="h-7 px-2.5 text-[10px] font-bold bg-blue-600 hover:bg-blue-700 text-white gap-1"
+                                        onClick={() => handleLinkInvoiceItemsToOc(selectedTx, [idx], viewingProductDetail.code)}
+                                      >
+                                        <Link2 className="h-3 w-3" /> Vincular a [{viewingProductDetail.code}]
+                                      </Button>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
               <div className="grid grid-cols-3 gap-2 bg-muted/40 p-3 rounded-lg border text-center">
                 <div>
                   <span className="text-[10px] text-muted-foreground uppercase font-bold block">Cotizado (OC)</span>
@@ -7142,18 +7395,32 @@ export default function InstitutionalModule() {
                                 )}
                               </TableCell>
                               <TableCell className="text-center">
-                                <Button
-                                  type="button"
-                                  variant="outline"
-                                  size="sm"
-                                  className="h-7 px-2 text-[10px] gap-1 font-bold"
-                                  onClick={() => {
-                                    setViewingProductDetail(null)
-                                    setEditingTransaction(evt.tx)
-                                  }}
-                                >
-                                  <Pencil className="h-3 w-3" /> Factura
-                                </Button>
+                                <div className="flex items-center justify-center gap-1">
+                                  <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="sm"
+                                    className="h-7 px-2 text-[10px] gap-1 font-bold"
+                                    onClick={() => {
+                                      setViewingProductDetail(null)
+                                      setEditingTransaction(evt.tx)
+                                    }}
+                                  >
+                                    <Pencil className="h-3 w-3" /> Factura
+                                  </Button>
+                                  {evt.type === 'purchase' && (
+                                    <Button
+                                      type="button"
+                                      variant="outline"
+                                      size="icon"
+                                      className="h-7 w-7 border-rose-500/40 text-rose-500 hover:bg-rose-600 hover:text-white"
+                                      onClick={() => handleLinkInvoiceItemsToOc(evt.tx, [evt.itemIndex], '__UNMATCHED__')}
+                                      title="Desvincular este ítem de este renglón"
+                                    >
+                                      <X className="h-3.5 w-3.5" />
+                                    </Button>
+                                  )}
+                                </div>
                               </TableCell>
                             </TableRow>
                             {evt.type === 'purchase' && (
