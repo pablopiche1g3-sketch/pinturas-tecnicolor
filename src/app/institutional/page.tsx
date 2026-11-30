@@ -457,7 +457,26 @@ export default function InstitutionalModule() {
     return progressByProjectMap.get(`${projectId}::${ep.code}||${ep.description}`) || 0;
   }, [progressByProjectMap]);
 
-  // Analítica completa del proyecto seleccionado pre-calculada en 1 sola pasada O(N) con useMemo
+  // Factor de IVA (13% El Salvador) para líneas de DTE cuyo cuerpo viene SIN IVA (CCF 03 y NC 05).
+  // Facturas Consumidor Final (01) ya incluyen IVA en sus líneas, por lo que devuelven 1.
+  const getTxItemTaxMultiplier = React.useCallback((tx: Transaction | undefined | null): number => {
+    if (!tx) return 1;
+    const absSub = Math.abs(Number(tx.subtotal) || 0);
+    const absTax = Math.abs(Number(tx.taxAmount) || 0);
+    const absTot = Math.abs(Number(tx.totalAmount) || 0);
+
+    if (tx.documentType === '03' || tx.documentType === '05') {
+      if (absSub > 0 && absTax > 0) return 1 + absTax / absSub;
+      if (absSub > 0 && absTot > absSub * 1.05) return absTot / absSub;
+      return tx.documentType === '03' ? 1.13 : 1;
+    }
+    if (tx.documentType === 'internal' && absSub > 0 && absTax > 0) {
+      return 1 + absTax / absSub;
+    }
+    return 1;
+  }, []);
+
+  // Analítica completa del proyecto seleccionado pre-calculada en 1 sola pasada O(N) con useMemo (costos reales CON IVA incluido)
   const currentProjectAnalytics = React.useMemo(() => {
     const allExpectedProducts = currentProject?.expectedProducts || [];
     const officialProducts = allExpectedProducts.filter(ep => !ep.parentCode);
@@ -467,12 +486,13 @@ export default function InstitutionalModule() {
     let totalPurchasesAmount = 0;
     let totalRemittedAmount = 0;
 
-    // Agrupar todos los ítems de facturas en 1 sola pasada O(TotalItems)
-    const remissionByKey = new Map<string, TransactionItem[]>();
-    const saleByKey = new Map<string, TransactionItem[]>();
-    const purchaseByKey = new Map<string, TransactionItem[]>();
+    // Agrupar todos los ítems de facturas en 1 sola pasada O(TotalItems), aplicando IVA real a CCF (03) / NC (05)
+    type PricedItem = TransactionItem & { realLineTotal: number; realUnitPrice: number };
+    const remissionByKey = new Map<string, PricedItem[]>();
+    const saleByKey = new Map<string, PricedItem[]>();
+    const purchaseByKey = new Map<string, PricedItem[]>();
 
-    const pushToBucket = (bucket: Map<string, TransactionItem[]>, ep: ProjectProduct, item: TransactionItem) => {
+    const pushToBucket = (bucket: Map<string, PricedItem[]>, ep: ProjectProduct, item: PricedItem) => {
       const k = ep.code || ep.description;
       let arr = bucket.get(k);
       if (!arr) {
@@ -489,6 +509,7 @@ export default function InstitutionalModule() {
       else if (tx.type === 'purchase') totalPurchasesAmount += txAmt;
       else if (tx.type === 'remission') totalRemittedAmount += txAmt;
 
+      const taxMult = getTxItemTaxMultiplier(tx);
       const items = tx.items || [];
       const targetBucket =
         tx.type === 'remission' ? remissionByKey : tx.type === 'sale' ? saleByKey : purchaseByKey;
@@ -498,7 +519,13 @@ export default function InstitutionalModule() {
         if (!it) continue;
         const matched = matchSingleItemFast(it, allExpectedProducts);
         if (matched) {
-          pushToBucket(targetBucket, matched, it);
+          const baseTotal = Number(it.lineTotal ?? ((Number(it.quantity) || 0) * (Number(it.unitPrice) || 0))) || 0;
+          const baseUnit = Number(it.unitPrice) || 0;
+          pushToBucket(targetBucket, matched, {
+            ...it,
+            realLineTotal: baseTotal * taxMult,
+            realUnitPrice: baseUnit * taxMult,
+          });
         }
       }
     }
@@ -523,12 +550,12 @@ export default function InstitutionalModule() {
 
       const saleItems = saleByKey.get(epKey) || [];
       const saleQty = saleItems.reduce((acc, curr) => acc + (curr?.quantity || 0), 0);
-      const saleTotal = saleItems.reduce((acc, curr) => acc + (curr?.lineTotal || (curr?.quantity * curr?.unitPrice) || 0), 0);
+      const saleTotal = saleItems.reduce((acc, curr) => acc + (curr?.realLineTotal || 0), 0);
       const saleAvgUnitPrice = saleQty > 0 ? saleTotal / saleQty : ep.unitPrice;
 
       const directCostItems = purchaseByKey.get(epKey) || [];
       const directCostQty = directCostItems.reduce((acc, curr) => acc + (curr?.quantity || 0), 0);
-      const directCostTotal = directCostItems.reduce((acc, curr) => acc + (curr?.lineTotal || (curr?.quantity * curr?.unitPrice) || 0), 0);
+      const directCostTotal = directCostItems.reduce((acc, curr) => acc + (curr?.realLineTotal || 0), 0);
 
       const myComponents = childrenByParent.get(ep.code) || [];
       const isKit = !!ep.isKit || myComponents.length > 0;
@@ -537,7 +564,7 @@ export default function InstitutionalModule() {
         const compKey = comp.code || comp.description;
         const compCostItems = purchaseByKey.get(compKey) || [];
         const compCostQty = compCostItems.reduce((acc, curr) => acc + (curr?.quantity || 0), 0);
-        const compCostTotal = compCostItems.reduce((acc, curr) => acc + (curr?.lineTotal || (curr?.quantity * curr?.unitPrice) || 0), 0);
+        const compCostTotal = compCostItems.reduce((acc, curr) => acc + (curr?.realLineTotal || 0), 0);
         const compAvgCost = compCostQty > 0 ? compCostTotal / compCostQty : (comp.unitPrice || 0);
         const qtyPerParent = comp.quantityPerParent || 1;
         const requiredTotal = comp.quantity || (ep.quantity * qtyPerParent);
@@ -613,7 +640,7 @@ export default function InstitutionalModule() {
       allChildComponents,
       productRows,
     };
-  }, [currentProject, projectTransactions]);
+  }, [currentProject, projectTransactions, getTxItemTaxMultiplier]);
 
   const handleAddProductToProject = () => {
     const cleanCode = cleanString(tempProduct.code);
@@ -820,15 +847,21 @@ export default function InstitutionalModule() {
 
   const handleExportProject = (e: React.MouseEvent, p: Project) => {
     e.stopPropagation()
-    // 1. Obtener todas las compras válidas vinculadas al proyecto
+    // 1. Obtener todas las compras válidas vinculadas al proyecto (aplicando 13% IVA a líneas de CCF)
     const purchaseTxs = transactions.filter(t => t.projectId === p.id && t.type === 'purchase' && !t.isVoided)
-    const allPurchasedItems = purchaseTxs.flatMap(t => t.items)
+    const allPurchasedItems = purchaseTxs.flatMap(t => {
+      const mult = getTxItemTaxMultiplier(t)
+      return (t.items || []).map(it => ({ ...it, lineTotal: (it.lineTotal || it.quantity * it.unitPrice) * mult }))
+    })
 
-    // 2. Obtener todas las ventas válidas (facturas de venta DTE o manuales) vinculadas al proyecto
+    // 2. Obtener todas las ventas válidas vinculadas al proyecto (aplicando 13% IVA a líneas de CCF)
     const saleTxs = transactions.filter(t => t.projectId === p.id && t.type === 'sale' && !t.isVoided)
-    const allSoldItems = saleTxs.flatMap(t => t.items)
+    const allSoldItems = saleTxs.flatMap(t => {
+      const mult = getTxItemTaxMultiplier(t)
+      return (t.items || []).map(it => ({ ...it, lineTotal: (it.lineTotal || it.quantity * it.unitPrice) * mult }))
+    })
 
-    let csvContent = "Descripción del producto;Costo de compra;Precio de venta\n"
+    let csvContent = "Descripción del producto;Costo de compra (IVA inc.);Precio de venta (IVA inc.)\n"
     
     p.expectedProducts.forEach(ep => {
       // Calcular promedio de costo de compra
@@ -3341,7 +3374,7 @@ export default function InstitutionalModule() {
 
     const projectTxs = transactions.filter(t => t.projectId === currentProject.id && !t.isVoided);
 
-    // 1. Sheet 1: Summary of Margins & Profitability per Product
+    // 1. Sheet 1: Summary of Margins & Profitability per Product (con IVA 13% incluido en CCF)
     const summaryRows = (currentProject.expectedProducts || []).map(ep => {
       const remissionItems = projectTxs.filter(t => t.type === 'remission').flatMap(t => t.items || []).filter(i => {
         if (!i) return false;
@@ -3350,26 +3383,33 @@ export default function InstitutionalModule() {
       });
       const deliveredQty = remissionItems.reduce((acc, curr) => acc + (curr?.quantity || 0), 0);
 
-      const saleItems = projectTxs.filter(t => t.type === 'sale').flatMap(t => t.items || []).filter(i => {
+      const saleItems = projectTxs.filter(t => t.type === 'sale').flatMap(t => {
+        const mult = getTxItemTaxMultiplier(t);
+        return (t.items || []).map(it => ({ ...it, realTotal: (it.lineTotal || (it.quantity * it.unitPrice) || 0) * mult }));
+      }).filter(i => {
         if (!i) return false;
         const match = getMatchingExpectedProduct(i, currentProject.expectedProducts);
         return match && (match.code === ep.code || match.description === ep.description);
       });
       const saleQty = saleItems.reduce((acc, curr) => acc + (curr?.quantity || 0), 0);
-      const saleTotal = saleItems.reduce((acc, curr) => acc + (curr?.lineTotal || (curr?.quantity * curr?.unitPrice) || 0), 0);
+      const saleTotal = saleItems.reduce((acc, curr) => acc + (curr?.realTotal || 0), 0);
       const saleAvgUnitPrice = saleQty > 0 ? saleTotal / saleQty : ep.unitPrice;
 
-      const costItems = projectTxs.filter(t => t.type === 'purchase').flatMap(t => t.items || []).filter(i => {
+      const costItems = projectTxs.filter(t => t.type === 'purchase').flatMap(t => {
+        const mult = getTxItemTaxMultiplier(t);
+        return (t.items || []).map(it => ({ ...it, realTotal: (it.lineTotal || (it.quantity * it.unitPrice) || 0) * mult }));
+      }).filter(i => {
         if (!i) return false;
         const match = getMatchingExpectedProduct(i, currentProject.expectedProducts);
         return match && (match.code === ep.code || match.description === ep.description);
       });
       const costQty = costItems.reduce((acc, curr) => acc + (curr?.quantity || 0), 0);
-      const costTotal = costItems.reduce((acc, curr) => acc + (curr?.lineTotal || (curr?.quantity * curr?.unitPrice) || 0), 0);
+      const costTotal = costItems.reduce((acc, curr) => acc + (curr?.realTotal || 0), 0);
       const costAvgUnitPrice = costQty > 0 ? costTotal / costQty : 0;
 
-      const marginAmount = saleTotal - costTotal;
-      const marginPercent = saleTotal > 0 ? (marginAmount / saleTotal) * 100 : 0;
+      const baseSale = saleTotal > 0 ? saleTotal : (ep.quantity * ep.unitPrice);
+      const marginAmount = baseSale - costTotal;
+      const marginPercent = baseSale > 0 ? (marginAmount / baseSale) * 100 : 0;
 
       return {
         "Código": ep.code || 'S/C',
@@ -3377,38 +3417,42 @@ export default function InstitutionalModule() {
         "Cant. Cotizada (OC)": ep.quantity,
         "Cant. Entregada (Remisión)": deliveredQty,
         "Cant. Facturada (Venta)": saleQty,
-        "Precio Venta Unit. Prom. ($)": Number(saleAvgUnitPrice.toFixed(2)),
-        "Venta Total ($)": Number(saleTotal.toFixed(2)),
+        "Precio Venta Unit. Prom. IVA Inc. ($)": Number(saleAvgUnitPrice.toFixed(2)),
+        "Venta Total IVA Inc. ($)": Number(saleTotal.toFixed(2)),
         "Cant. Comprada (Costo)": costQty,
-        "Costo Unit. Prom. ($)": Number(costAvgUnitPrice.toFixed(2)),
-        "Costo Total ($)": Number(costTotal.toFixed(2)),
+        "Costo Unit. Prom. IVA Inc. ($)": Number(costAvgUnitPrice.toFixed(4)),
+        "Costo Total IVA Inc. ($)": Number(costTotal.toFixed(2)),
         "Margen ($)": Number(marginAmount.toFixed(2)),
         "Margen (%)": `${marginPercent.toFixed(1)}%`
       };
     });
 
-    // 2. Sheet 2: Detailed Movements with Purchase Cost vs Selling Price
-    const detailedRows = projectTxs.flatMap(tx => 
-      (tx.items || []).map(item => {
+    // 2. Sheet 2: Detailed Movements with Purchase Cost (IVA Inc.) vs Selling Price (IVA Inc.)
+    const detailedRows = projectTxs.flatMap(tx => {
+      const txTaxMult = getTxItemTaxMultiplier(tx);
+      return (tx.items || []).map(item => {
         const isSale = tx.type === 'sale';
         const isPurchase = tx.type === 'purchase';
         const isRemission = tx.type === 'remission';
 
-        let unitCost = isPurchase ? item.unitPrice : 0;
-        let unitSale = isSale ? item.unitPrice : (isRemission ? item.unitPrice : 0);
+        let unitCost = isPurchase ? item.unitPrice * txTaxMult : 0;
+        let unitSale = isSale ? item.unitPrice * txTaxMult : (isRemission ? item.unitPrice : 0);
 
         if (isSale) {
-          const matchingCostItems = projectTxs.filter(t => t.type === 'purchase').flatMap(t => t.items || []).filter(i => 
+          const matchingCostItems = projectTxs.filter(t => t.type === 'purchase').flatMap(t => {
+            const mult = getTxItemTaxMultiplier(t);
+            return (t.items || []).map(it => ({ ...it, realTotal: (it.lineTotal || it.quantity * it.unitPrice) * mult }));
+          }).filter(i => 
             (i.code && item.code && i.code.trim().toLowerCase() === item.code.trim().toLowerCase()) ||
             (i.description && item.description && i.description.trim().toLowerCase() === item.description.trim().toLowerCase())
           );
           const totalCostQty = matchingCostItems.reduce((acc, curr) => acc + curr.quantity, 0);
-          const totalCostVal = matchingCostItems.reduce((acc, curr) => acc + (curr.lineTotal || curr.quantity * curr.unitPrice), 0);
+          const totalCostVal = matchingCostItems.reduce((acc, curr) => acc + curr.realTotal, 0);
           unitCost = totalCostQty > 0 ? totalCostVal / totalCostQty : 0;
         }
 
-        const lineSaleTotal = isSale ? (item.lineTotal || item.quantity * item.unitPrice) : 0;
-        const lineCostTotal = item.quantity * unitCost;
+        const lineSaleTotal = isSale ? (item.lineTotal || item.quantity * item.unitPrice) * txTaxMult : 0;
+        const lineCostTotal = isPurchase ? (item.lineTotal || item.quantity * item.unitPrice) * txTaxMult : (item.quantity * unitCost);
         const lineMargin = lineSaleTotal - lineCostTotal;
 
         return {
@@ -3420,14 +3464,14 @@ export default function InstitutionalModule() {
           "Código": item.code || '',
           "Producto": item.description,
           "Cantidad": item.quantity,
-          "Costo Unit. Compra ($)": Number(unitCost.toFixed(2)),
-          "Precio Venta Unit. ($)": Number(unitSale.toFixed(2)),
-          "Total Costo ($)": Number(lineCostTotal.toFixed(2)),
-          "Total Venta ($)": Number(lineSaleTotal.toFixed(2)),
+          "Costo Unit. IVA Inc. ($)": Number(unitCost.toFixed(4)),
+          "Precio Venta Unit. IVA Inc. ($)": Number(unitSale.toFixed(2)),
+          "Total Costo IVA Inc. ($)": Number(lineCostTotal.toFixed(2)),
+          "Total Venta IVA Inc. ($)": Number(lineSaleTotal.toFixed(2)),
           "Margen Fila ($)": Number(lineMargin.toFixed(2))
         };
-      })
-    );
+      });
+    });
 
     const XLSX = await import('xlsx')
     const wb = XLSX.utils.book_new()
@@ -5886,7 +5930,7 @@ export default function InstitutionalModule() {
                                               >
                                                 <Badge variant="outline" className="text-[9px] py-0 px-1.5 border-blue-500/40 text-blue-600 dark:text-blue-400 bg-blue-500/10 gap-1">
                                                   <Link2 className="h-2.5 w-2.5" />
-                                                  {row.costItemsCount} prod(s) proveedor unificados (${row.costTotal.toFixed(2)})
+                                                  {row.costItemsCount} prod(s) proveedor unificados (${row.costTotal.toFixed(2)} IVA inc.)
                                                 </Badge>
                                                 <span className="text-[9px] text-muted-foreground truncate max-w-[280px]">
                                                   {row.unifiedDescriptions.slice(0, 3).join(' • ')}
@@ -6084,7 +6128,7 @@ export default function InstitutionalModule() {
                               Margen y Rentabilidad por Producto
                             </CardTitle>
                             <CardDescription className="text-xs">
-                              Comparativa de Ventas Facturadas vs. Costos de Adquisición/Insumos por ítem.
+                              Comparativa de Ventas vs. Costos reales de Adquisición/Insumos por ítem (<strong>incluye automáticamente el 13% de IVA en compras CCF</strong>).
                             </CardDescription>
                           </div>
                           <Button size="sm" variant="outline" className="gap-2 border-green-600 text-green-700 hover:bg-green-50 shrink-0" onClick={exportKardexExcel}>
@@ -6097,9 +6141,9 @@ export default function InstitutionalModule() {
                               <TableHeader className="bg-muted/60">
                                 <TableRow>
                                   <TableHead className="font-bold">Producto</TableHead>
-                                  <TableHead className="text-center bg-green-50/50 text-green-900 border-x" colSpan={3}>Venta (Facturas)</TableHead>
-                                  <TableHead className="text-center bg-orange-50/50 text-orange-900 border-r" colSpan={3}>Costo (Compras / Matriz)</TableHead>
-                                  <TableHead className="text-right font-bold bg-primary/5">Margen ($ / %)</TableHead>
+                                  <TableHead className="text-center bg-green-50/50 text-green-900 border-x" colSpan={3}>Venta (IVA Inc.)</TableHead>
+                                  <TableHead className="text-center bg-orange-50/50 text-orange-900 border-r" colSpan={3}>Costo Real IVA Inc. (Compras / Matriz)</TableHead>
+                                  <TableHead className="text-right font-bold bg-primary/5">Margen Real ($ / %)</TableHead>
                                 </TableRow>
                                 <TableRow className="text-[10px] uppercase font-bold text-muted-foreground bg-muted/30">
                                   <TableHead></TableHead>
@@ -6141,7 +6185,7 @@ export default function InstitutionalModule() {
 
                                       {/* Costo */}
                                       <TableCell className="text-right font-semibold">{r.costQty}</TableCell>
-                                      <TableCell className="text-right text-muted-foreground">${r.costAvgUnitPrice.toFixed(2)}</TableCell>
+                                      <TableCell className="text-right text-muted-foreground">${r.costAvgUnitPrice.toFixed(r.costAvgUnitPrice > 0 && r.costAvgUnitPrice < 0.1 ? 4 : 2)}</TableCell>
                                       <TableCell className="text-right font-bold text-orange-600 border-r">${r.costTotal.toFixed(2)}</TableCell>
 
                                       {/* Margen */}
@@ -7018,6 +7062,7 @@ export default function InstitutionalModule() {
                     {(() => {
                       const projectTxs = transactions.filter(t => t.projectId === currentProject.id && !t.isVoided);
                       const matchingEvents = projectTxs.flatMap(tx => {
+                        const taxMult = getTxItemTaxMultiplier(tx);
                         return (tx.items || [])
                           .map((item, itemIndex) => ({ item, itemIndex }))
                           .filter(({ item }) => {
@@ -7025,21 +7070,27 @@ export default function InstitutionalModule() {
                             const match = getMatchingExpectedProduct(item, currentProject.expectedProducts);
                             return match && (match.code === viewingProductDetail.code || match.description === viewingProductDetail.description);
                           })
-                          .map(({ item, itemIndex }) => ({
-                            tx,
-                            txId: tx.id,
-                            itemIndex,
-                            date: tx.issueDate,
-                            docNum: tx.invoiceNumber || 'S/N',
-                            entityName: tx.entityName || '',
-                            itemCode: item.code || '',
-                            itemDescription: item.description || '',
-                            docType: tx.documentType,
-                            type: tx.type,
-                            quantity: item.quantity,
-                            unitPrice: item.unitPrice,
-                            lineTotal: item.lineTotal || (item.quantity * item.unitPrice)
-                          }));
+                          .map(({ item, itemIndex }) => {
+                            const netLineTotal = item.lineTotal || (item.quantity * item.unitPrice);
+                            return {
+                              tx,
+                              txId: tx.id,
+                              itemIndex,
+                              date: tx.issueDate,
+                              docNum: tx.invoiceNumber || 'S/N',
+                              entityName: tx.entityName || '',
+                              itemCode: item.code || '',
+                              itemDescription: item.description || '',
+                              docType: tx.documentType,
+                              type: tx.type,
+                              quantity: item.quantity,
+                              taxMult,
+                              netUnitPrice: item.unitPrice,
+                              netLineTotal,
+                              unitPrice: item.unitPrice * taxMult,
+                              lineTotal: netLineTotal * taxMult,
+                            };
+                          });
                       });
 
                       if (matchingEvents.length === 0) {
@@ -7055,6 +7106,7 @@ export default function InstitutionalModule() {
                       return matchingEvents.map((evt, idx) => {
                         const rowKey = `${evt.txId}:${evt.itemIndex}`;
                         const customVal = detailConvertInputs[rowKey] ?? '';
+                        const hasIvaAdded = evt.taxMult > 1.001;
                         return (
                           <React.Fragment key={rowKey || idx}>
                             <TableRow>
@@ -7070,13 +7122,25 @@ export default function InstitutionalModule() {
                               <TableCell className="text-center">
                                 {evt.type === 'remission' && <Badge className="bg-blue-500 text-[9px]">Remisión</Badge>}
                                 {evt.type === 'sale' && <Badge className="bg-green-600 text-[9px]">{evt.docType === '03' ? 'CCF Venta' : 'FAC Venta'}</Badge>}
-                                {evt.type === 'purchase' && <Badge variant="outline" className="text-[9px] border-blue-500/40 text-blue-500">Compra</Badge>}
+                                {evt.type === 'purchase' && (
+                                  <Badge variant="outline" className="text-[9px] border-blue-500/40 text-blue-500">
+                                    {evt.docType === '03' ? 'CCF +13% IVA' : evt.docType === '01' ? 'FCF Compra' : evt.docType === 'internal' ? 'Traslado' : 'Compra'}
+                                  </Badge>
+                                )}
                               </TableCell>
                               <TableCell className="text-right font-bold font-mono text-primary">{evt.quantity}</TableCell>
                               <TableCell className="text-right text-muted-foreground font-mono">
-                                ${evt.unitPrice.toFixed(evt.unitPrice < 0.1 ? 4 : 2)}
+                                <div>${evt.unitPrice.toFixed(evt.unitPrice < 0.1 ? 4 : 2)}</div>
+                                {hasIvaAdded && (
+                                  <div className="text-[9px] text-muted-foreground/70">Neto: ${evt.netUnitPrice.toFixed(evt.netUnitPrice < 0.1 ? 4 : 2)}</div>
+                                )}
                               </TableCell>
-                              <TableCell className="text-right font-bold text-foreground font-mono">${evt.lineTotal.toFixed(2)}</TableCell>
+                              <TableCell className="text-right font-bold text-foreground font-mono">
+                                <div>${evt.lineTotal.toFixed(2)}</div>
+                                {hasIvaAdded && (
+                                  <div className="text-[9px] font-normal text-emerald-600 dark:text-emerald-400">Neto ${evt.netLineTotal.toFixed(2)} + IVA</div>
+                                )}
+                              </TableCell>
                               <TableCell className="text-center">
                                 <Button
                                   type="button"
@@ -7097,7 +7161,7 @@ export default function InstitutionalModule() {
                                 <TableCell colSpan={8} className="py-2 px-3">
                                   <div className="flex flex-wrap items-center justify-between gap-2">
                                     <span className="text-[10px] font-bold text-amber-600 dark:text-amber-400">
-                                      ⇄ Conversión rápida (mantiene total ${evt.lineTotal.toFixed(2)} exacto):
+                                      ⇄ Conversión rápida (mantiene total ${evt.lineTotal.toFixed(2)} IVA inc. exacto):
                                     </span>
                                     <div className="flex flex-wrap items-center gap-1.5">
                                       <Button
