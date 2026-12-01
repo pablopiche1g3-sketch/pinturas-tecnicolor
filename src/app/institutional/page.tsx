@@ -218,6 +218,7 @@ export default function InstitutionalModule() {
   })
   const [internalOcSearch, setInternalOcSearch] = React.useState('')
   const [detailConvertInputs, setDetailConvertInputs] = React.useState<Record<string, string>>({})
+  const [detailSplitInputs, setDetailSplitInputs] = React.useState<Record<string, string>>({})
   const [isLinkingInvoicePanelOpen, setIsLinkingInvoicePanelOpen] = React.useState(false)
   const [linkInvoiceSearch, setLinkInvoiceSearch] = React.useState('')
   const [linkInvoiceTxId, setLinkInvoiceTxId] = React.useState('')
@@ -3235,14 +3236,84 @@ export default function InstitutionalModule() {
 
     try {
       await updateTransaction(db, tx.id, { items: updatedItems })
+      const taxMult = getTxItemTaxMultiplier(tx)
+      const displayTotal = fixedTotal * taxMult
+      const displayUnit = newUnitPrice * taxMult
       toast({
-        title: `✅ Cantidad convertida: ${origQty} → ${newQty} u`,
-        description: `Total conservado exacto ($${fixedTotal.toFixed(2)}) • Nuevo P.U.: $${newUnitPrice.toFixed(newUnitPrice < 0.1 ? 4 : 2)}`,
+        title: `✅ Set/Caja convertido: ${origQty} → ${newQty} u.`,
+        description: `Total conservado exacto ($${displayTotal.toFixed(2)}${taxMult > 1.001 ? ' IVA inc.' : ''}) • Nuevo P.U.: $${displayUnit.toFixed(displayUnit < 0.1 ? 4 : 2)} c/u`,
       })
     } catch (err: any) {
       toast({
         title: "Error al convertir unidades",
         description: err.message || "No se pudo guardar la conversión.",
+        variant: "destructive",
+      })
+    }
+  }
+
+  // Dividir una línea de compra para asignar solo las unidades que necesita este renglón y separar el sobrante (sin alterar el total fiscal de la factura)
+  const handleSplitPurchaseItemForOc = async (
+    tx: Transaction,
+    itemIndex: number,
+    keepQtyForOc: number,
+    targetOcCode: string
+  ) => {
+    if (!tx || !tx.items || !tx.items[itemIndex]) return
+    const origItem = tx.items[itemIndex]
+    const origQty = Number(origItem.quantity) || 0
+    if (!Number.isFinite(keepQtyForOc) || keepQtyForOc <= 0 || keepQtyForOc >= origQty) {
+      toast({
+        title: "Cantidad inválida para separar",
+        description: `Ingresa una cantidad mayor a 0 y menor que las ${origQty} unidades actuales.`,
+        variant: "destructive",
+      })
+      return
+    }
+
+    const origLineTotal = Number(
+      origItem.lineTotal !== undefined && origItem.lineTotal !== null
+        ? origItem.lineTotal
+        : origQty * (Number(origItem.unitPrice) || 0)
+    )
+    const keepLineTotal = Number(((origLineTotal * keepQtyForOc) / origQty).toFixed(2))
+    const remQty = Number((origQty - keepQtyForOc).toFixed(4))
+    const remLineTotal = Number((origLineTotal - keepLineTotal).toFixed(2))
+    const keepUnitPrice = Number((keepLineTotal / keepQtyForOc).toFixed(6))
+    const remUnitPrice = Number((remLineTotal / remQty).toFixed(6))
+    const baseDesc = (origItem.description || '').replace(/\s*\[(Asignado|Sobrante):.*?\]$/i, '').trim()
+
+    const assignedItem: TransactionItem = {
+      ...origItem,
+      quantity: keepQtyForOc,
+      unitPrice: keepUnitPrice,
+      lineTotal: keepLineTotal,
+      description: `${baseDesc} [Asignado: ${keepQtyForOc} de ${origQty} u]`,
+      matchedProductCode: targetOcCode,
+    }
+    const remainderItem: TransactionItem = {
+      ...origItem,
+      quantity: remQty,
+      unitPrice: remUnitPrice,
+      lineTotal: remLineTotal,
+      description: `${baseDesc} [Sobrante: ${remQty} u]`,
+      matchedProductCode: '__UNMATCHED__',
+    }
+
+    const updatedItems = [...tx.items]
+    updatedItems.splice(itemIndex, 1, assignedItem, remainderItem)
+
+    try {
+      await updateTransaction(db, tx.id, { items: updatedItems })
+      const taxMult = getTxItemTaxMultiplier(tx)
+      toast({
+        title: `✂️ Separado: ${keepQtyForOc} u. al renglón y ${remQty} u. como sobrante`,
+        description: `Costo asignado aquí: $${(keepLineTotal * taxMult).toFixed(2)} • Sobrante sin cargar a este renglón: $${(remLineTotal * taxMult).toFixed(2)} (factura fiscal intacta).`,
+      })
+    } catch (err: any) {
+      toast({
+        title: "Error al separar sobrante",
+        description: err.message || "No se pudo actualizar la factura.",
         variant: "destructive",
       })
     }
@@ -7826,243 +7897,316 @@ export default function InstitutionalModule() {
                   </div>
                 );
               })()}
-              <div className="grid grid-cols-3 gap-2 bg-muted/40 p-3 rounded-lg border text-center">
-                <div>
-                  <span className="text-[10px] text-muted-foreground uppercase font-bold block">Cotizado (OC)</span>
-                  <span className="text-sm font-bold text-foreground">{viewingProductDetail.expectedQty} u.</span>
-                </div>
-                <div>
-                  <span className="text-[10px] text-muted-foreground uppercase font-bold block">Remitido (Físico)</span>
-                  <span className="text-sm font-bold text-blue-600">
-                    {transactions
-                      .filter(t => t.projectId === currentProject.id && !t.isVoided && t.type === 'remission')
-                      .flatMap(t => t.items || [])
-                      .filter(i => {
-                        if (!i) return false;
-                        const match = getMatchingExpectedProduct(i, currentProject.expectedProducts);
-                        return match && (match.code === viewingProductDetail.code || match.description === viewingProductDetail.description);
-                      })
-                      .reduce((acc, curr) => acc + (curr?.quantity || 0), 0)} u.
-                  </span>
-                </div>
-                <div>
-                  <span className="text-[10px] text-muted-foreground uppercase font-bold block">Facturado (Fiscal)</span>
-                  <span className="text-sm font-bold text-green-600">
-                    {transactions
-                      .filter(t => t.projectId === currentProject.id && !t.isVoided && t.type === 'sale')
-                      .flatMap(t => t.items || [])
-                      .filter(i => {
-                        if (!i) return false;
-                        const match = getMatchingExpectedProduct(i, currentProject.expectedProducts);
-                        return match && (match.code === viewingProductDetail.code || match.description === viewingProductDetail.description);
-                      })
-                      .reduce((acc, curr) => acc + (curr?.quantity || 0), 0)} u.
-                  </span>
-                </div>
-              </div>
+              {(() => {
+                const projectTxs = transactions.filter(t => t.projectId === currentProject.id && !t.isVoided);
+                const matchingEvents = projectTxs.flatMap(tx => {
+                  const taxMult = getTxItemTaxMultiplier(tx);
+                  return (tx.items || [])
+                    .map((item, itemIndex) => ({ item, itemIndex }))
+                    .filter(({ item }) => {
+                      if (!item) return false;
+                      const match = getMatchingExpectedProduct(item, currentProject.expectedProducts);
+                      return match && (match.code === viewingProductDetail.code || match.description === viewingProductDetail.description);
+                    })
+                    .map(({ item, itemIndex }) => {
+                      const netLineTotal = item.lineTotal !== undefined && item.lineTotal !== null
+                        ? Number(item.lineTotal)
+                        : (Number(item.quantity) || 0) * (Number(item.unitPrice) || 0);
+                      const qty = Number(item.quantity) || 0;
+                      const effectiveNetUnit = qty !== 0 ? netLineTotal / qty : (Number(item.unitPrice) || 0);
+                      return {
+                        tx,
+                        txId: tx.id,
+                        itemIndex,
+                        date: tx.issueDate,
+                        docNum: tx.invoiceNumber || 'S/N',
+                        entityName: tx.entityName || '',
+                        itemCode: item.code || '',
+                        itemDescription: item.description || '',
+                        docType: tx.documentType,
+                        type: tx.type,
+                        quantity: qty,
+                        taxMult,
+                        netUnitPrice: effectiveNetUnit,
+                        netLineTotal,
+                        unitPrice: effectiveNetUnit * taxMult,
+                        lineTotal: netLineTotal * taxMult,
+                      };
+                    });
+                });
 
-              <div className="border rounded-lg overflow-hidden">
-                <Table>
-                  <TableHeader className="bg-muted/60">
-                    <TableRow>
-                      <TableHead>Fecha</TableHead>
-                      <TableHead>Factura / Doc</TableHead>
-                      <TableHead>Descripción en Factura / Proveedor</TableHead>
-                      <TableHead className="text-center">Tipo</TableHead>
-                      <TableHead className="text-right">Cant.</TableHead>
-                      <TableHead className="text-right">P. Unit</TableHead>
-                      <TableHead className="text-right font-bold">Total ($)</TableHead>
-                      <TableHead className="text-center">Manual</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {(() => {
-                      const projectTxs = transactions.filter(t => t.projectId === currentProject.id && !t.isVoided);
-                      const matchingEvents = projectTxs.flatMap(tx => {
-                        const taxMult = getTxItemTaxMultiplier(tx);
-                        return (tx.items || [])
-                          .map((item, itemIndex) => ({ item, itemIndex }))
-                          .filter(({ item }) => {
-                            if (!item) return false;
-                            const match = getMatchingExpectedProduct(item, currentProject.expectedProducts);
-                            return match && (match.code === viewingProductDetail.code || match.description === viewingProductDetail.description);
-                          })
-                          .map(({ item, itemIndex }) => {
-                            const netLineTotal = item.lineTotal || (item.quantity * item.unitPrice);
-                            return {
-                              tx,
-                              txId: tx.id,
-                              itemIndex,
-                              date: tx.issueDate,
-                              docNum: tx.invoiceNumber || 'S/N',
-                              entityName: tx.entityName || '',
-                              itemCode: item.code || '',
-                              itemDescription: item.description || '',
-                              docType: tx.documentType,
-                              type: tx.type,
-                              quantity: item.quantity,
-                              taxMult,
-                              netUnitPrice: item.unitPrice,
-                              netLineTotal,
-                              unitPrice: item.unitPrice * taxMult,
-                              lineTotal: netLineTotal * taxMult,
-                            };
-                          });
-                      });
+                const purchaseEvents = matchingEvents.filter(e => e.type === 'purchase');
+                const totalBoughtQty = purchaseEvents.reduce((acc, e) => acc + e.quantity, 0);
+                const totalBoughtCost = purchaseEvents.reduce((acc, e) => acc + e.lineTotal, 0);
+                const avgBoughtUnit = totalBoughtQty > 0 ? totalBoughtCost / totalBoughtQty : 0;
+                const totalRemittedQty = matchingEvents.filter(e => e.type === 'remission').reduce((acc, e) => acc + e.quantity, 0);
+                const totalSaleQty = matchingEvents.filter(e => e.type === 'sale').reduce((acc, e) => acc + e.quantity, 0);
 
-                      if (matchingEvents.length === 0) {
-                        return (
+                return (
+                  <>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 bg-muted/40 p-3 rounded-lg border text-center">
+                      <div>
+                        <span className="text-[10px] text-muted-foreground uppercase font-bold block">Cotizado (OC)</span>
+                        <span className="text-sm font-bold text-foreground">{viewingProductDetail.expectedQty} u.</span>
+                        {viewingProductDetail.expectedPrice > 0 && (
+                          <span className="text-[10px] text-muted-foreground block font-mono">
+                            OC: ${viewingProductDetail.expectedPrice.toFixed(2)} c/u
+                          </span>
+                        )}
+                      </div>
+                      <div className="border-l border-border/60">
+                        <span className="text-[10px] text-muted-foreground uppercase font-bold block">Comprado (Real)</span>
+                        <span className="text-sm font-bold text-rose-500 font-mono">{totalBoughtQty} u.</span>
+                        {totalBoughtQty > 0 && (
+                          <span className="text-[10px] text-emerald-600 dark:text-emerald-400 block font-mono font-bold">
+                            Prom: ${avgBoughtUnit.toFixed(avgBoughtUnit < 0.1 ? 4 : 2)} c/u (${totalBoughtCost.toFixed(2)})
+                          </span>
+                        )}
+                      </div>
+                      <div className="border-l border-border/60">
+                        <span className="text-[10px] text-muted-foreground uppercase font-bold block">Remitido (Físico)</span>
+                        <span className="text-sm font-bold text-blue-600">{totalRemittedQty} u.</span>
+                      </div>
+                      <div className="border-l border-border/60">
+                        <span className="text-[10px] text-muted-foreground uppercase font-bold block">Facturado (Fiscal)</span>
+                        <span className="text-sm font-bold text-green-600">{totalSaleQty} u.</span>
+                      </div>
+                    </div>
+
+                    <div className="border rounded-lg overflow-hidden">
+                      <Table>
+                        <TableHeader className="bg-muted/60">
                           <TableRow>
-                            <TableCell colSpan={8} className="h-24 text-center text-muted-foreground italic">
-                              No hay productos de facturas ni movimientos unificados en este renglón aún.
-                            </TableCell>
+                            <TableHead>Fecha</TableHead>
+                            <TableHead>Factura / Doc</TableHead>
+                            <TableHead>Descripción en Factura / Proveedor</TableHead>
+                            <TableHead className="text-center">Tipo</TableHead>
+                            <TableHead className="text-right">Cant.</TableHead>
+                            <TableHead className="text-right">P. Unit</TableHead>
+                            <TableHead className="text-right font-bold">Total ($)</TableHead>
+                            <TableHead className="text-center">Manual</TableHead>
                           </TableRow>
-                        );
-                      }
-
-                      return matchingEvents.map((evt, idx) => {
-                        const rowKey = `${evt.txId}:${evt.itemIndex}`;
-                        const customVal = detailConvertInputs[rowKey] ?? '';
-                        const hasIvaAdded = evt.taxMult > 1.001;
-                        return (
-                          <React.Fragment key={rowKey || idx}>
+                        </TableHeader>
+                        <TableBody>
+                          {matchingEvents.length === 0 ? (
                             <TableRow>
-                              <TableCell className="text-muted-foreground whitespace-nowrap">{new Date(evt.date).toLocaleDateString()}</TableCell>
-                              <TableCell className="font-mono font-bold text-foreground text-[10px]">
-                                <div>{evt.docNum}</div>
-                                {evt.entityName && <div className="text-[9px] text-muted-foreground font-sans font-normal truncate max-w-[120px]">{evt.entityName}</div>}
-                              </TableCell>
-                              <TableCell className="text-xs font-medium text-foreground max-w-[230px]">
-                                <div className="truncate" title={evt.itemDescription}>{evt.itemDescription}</div>
-                                {evt.itemCode && <div className="text-[9px] font-mono text-muted-foreground">Cód: {evt.itemCode}</div>}
-                              </TableCell>
-                              <TableCell className="text-center">
-                                {evt.type === 'remission' && <Badge className="bg-blue-500 text-[9px]">Remisión</Badge>}
-                                {evt.type === 'sale' && <Badge className="bg-green-600 text-[9px]">{evt.docType === '03' ? 'CCF Venta' : 'FAC Venta'}</Badge>}
-                                {evt.type === 'purchase' && (
-                                  <Badge variant="outline" className="text-[9px] border-blue-500/40 text-blue-500">
-                                    {evt.docType === '03' ? 'CCF +13% IVA' : evt.docType === '01' ? 'FCF Compra' : evt.docType === 'internal' ? 'Traslado' : 'Compra'}
-                                  </Badge>
-                                )}
-                              </TableCell>
-                              <TableCell className="text-right font-bold font-mono text-primary">{evt.quantity}</TableCell>
-                              <TableCell className="text-right text-muted-foreground font-mono">
-                                <div>${evt.unitPrice.toFixed(evt.unitPrice < 0.1 ? 4 : 2)}</div>
-                                {hasIvaAdded && (
-                                  <div className="text-[9px] text-muted-foreground/70">Neto: ${evt.netUnitPrice.toFixed(evt.netUnitPrice < 0.1 ? 4 : 2)}</div>
-                                )}
-                              </TableCell>
-                              <TableCell className="text-right font-bold text-foreground font-mono">
-                                <div>${evt.lineTotal.toFixed(2)}</div>
-                                {hasIvaAdded && (
-                                  <div className="text-[9px] font-normal text-emerald-600 dark:text-emerald-400">Neto ${evt.netLineTotal.toFixed(2)} + IVA</div>
-                                )}
-                              </TableCell>
-                              <TableCell className="text-center">
-                                <div className="flex items-center justify-center gap-1">
-                                  <Button
-                                    type="button"
-                                    variant="outline"
-                                    size="sm"
-                                    className="h-7 px-2 text-[10px] gap-1 font-bold"
-                                    onClick={() => {
-                                      setViewingProductDetail(null)
-                                      setEditingTransaction(evt.tx)
-                                    }}
-                                  >
-                                    <Pencil className="h-3 w-3" /> Factura
-                                  </Button>
-                                  {evt.type === 'purchase' && (
-                                    <Button
-                                      type="button"
-                                      variant="outline"
-                                      size="icon"
-                                      className="h-7 w-7 border-rose-500/40 text-rose-500 hover:bg-rose-600 hover:text-white"
-                                      onClick={() => handleLinkInvoiceItemsToOc(evt.tx, [evt.itemIndex], '__UNMATCHED__')}
-                                      title="Desvincular este ítem de este renglón"
-                                    >
-                                      <X className="h-3.5 w-3.5" />
-                                    </Button>
-                                  )}
-                                </div>
+                              <TableCell colSpan={8} className="h-24 text-center text-muted-foreground italic">
+                                No hay productos de facturas ni movimientos unificados en este renglón aún.
                               </TableCell>
                             </TableRow>
-                            {evt.type === 'purchase' && (
-                              <TableRow className="bg-amber-500/5 border-b">
-                                <TableCell colSpan={8} className="py-2 px-3">
-                                  <div className="flex flex-wrap items-center justify-between gap-2">
-                                    <span className="text-[10px] font-bold text-amber-600 dark:text-amber-400">
-                                      ⇄ Conversión rápida (mantiene total ${evt.lineTotal.toFixed(2)} IVA inc. exacto):
-                                    </span>
-                                    <div className="flex flex-wrap items-center gap-1.5">
-                                      <Button
-                                        type="button"
-                                        size="sm"
-                                        variant="outline"
-                                        className="h-6 px-2 text-[10px] font-bold border-amber-500/40 text-amber-600 hover:bg-amber-500 hover:text-white"
-                                        onClick={() => handleQuickConvertPurchaseItem(evt.tx, evt.itemIndex, 'multiply', 12)}
-                                        title={`Multiplicar ${evt.quantity} × 12 = ${evt.quantity * 12} u`}
-                                      >
-                                        ×12 (Docena)
-                                      </Button>
-                                      <Button
-                                        type="button"
-                                        size="sm"
-                                        variant="outline"
-                                        className="h-6 px-2 text-[10px] font-bold border-amber-500/40 text-amber-600 hover:bg-amber-500 hover:text-white"
-                                        onClick={() => handleQuickConvertPurchaseItem(evt.tx, evt.itemIndex, 'multiply', 100)}
-                                        title={`Multiplicar ${evt.quantity} × 100 = ${evt.quantity * 100} u`}
-                                      >
-                                        ×100 (Ciento)
-                                      </Button>
-                                      <Button
-                                        type="button"
-                                        size="sm"
-                                        variant="outline"
-                                        className="h-6 px-2 text-[10px] font-bold border-amber-500/40 text-amber-600 hover:bg-amber-500 hover:text-white"
-                                        onClick={() => handleQuickConvertPurchaseItem(evt.tx, evt.itemIndex, 'multiply', 1000)}
-                                        title={`Multiplicar ${evt.quantity} × 1000 = ${evt.quantity * 1000} u`}
-                                      >
-                                        ×1000 (Millar)
-                                      </Button>
-                                      <div className="flex items-center gap-1 pl-1 border-l border-border">
-                                        <Input
-                                          type="number"
-                                          step="any"
-                                          placeholder={`Ej: ${viewingProductDetail.expectedQty}`}
-                                          value={customVal}
-                                          onChange={(e) => setDetailConvertInputs(prev => ({ ...prev, [rowKey]: e.target.value }))}
-                                          className="h-6 w-20 text-[10px] px-1.5 bg-background font-mono"
-                                        />
+                          ) : (
+                            matchingEvents.map((evt, idx) => {
+                              const rowKey = `${evt.txId}:${evt.itemIndex}`;
+                              const customVal = detailConvertInputs[rowKey] ?? '';
+                              const splitVal = detailSplitInputs[rowKey] ?? '';
+                              const hasIvaAdded = evt.taxMult > 1.001;
+                              const otherBoughtQty = totalBoughtQty - (evt.type === 'purchase' ? evt.quantity : 0);
+                              const suggestedKeepForOc = Math.max(0, viewingProductDetail.expectedQty - otherBoughtQty);
+                              const hasExcessOverOc = evt.type === 'purchase' && evt.quantity > 1 && totalBoughtQty > viewingProductDetail.expectedQty;
+
+                              return (
+                                <React.Fragment key={rowKey || idx}>
+                                  <TableRow>
+                                    <TableCell className="text-muted-foreground whitespace-nowrap">{new Date(evt.date).toLocaleDateString()}</TableCell>
+                                    <TableCell className="font-mono font-bold text-foreground text-[10px]">
+                                      <div>{evt.docNum}</div>
+                                      {evt.entityName && <div className="text-[9px] text-muted-foreground font-sans font-normal truncate max-w-[120px]">{evt.entityName}</div>}
+                                    </TableCell>
+                                    <TableCell className="text-xs font-medium text-foreground max-w-[230px]">
+                                      <div className="truncate" title={evt.itemDescription}>{evt.itemDescription}</div>
+                                      {evt.itemCode && <div className="text-[9px] font-mono text-muted-foreground">Cód: {evt.itemCode}</div>}
+                                    </TableCell>
+                                    <TableCell className="text-center">
+                                      {evt.type === 'remission' && <Badge className="bg-blue-500 text-[9px]">Remisión</Badge>}
+                                      {evt.type === 'sale' && <Badge className="bg-green-600 text-[9px]">{evt.docType === '03' ? 'CCF Venta' : 'FAC Venta'}</Badge>}
+                                      {evt.type === 'purchase' && (
+                                        <Badge variant="outline" className="text-[9px] border-blue-500/40 text-blue-500">
+                                          {evt.docType === '03' ? 'CCF +13% IVA' : evt.docType === '01' ? 'FCF Compra' : evt.docType === 'internal' ? 'Traslado' : 'Compra'}
+                                        </Badge>
+                                      )}
+                                    </TableCell>
+                                    <TableCell className="text-right font-bold font-mono text-primary">{evt.quantity}</TableCell>
+                                    <TableCell className="text-right text-muted-foreground font-mono">
+                                      <div className="font-bold text-foreground">${evt.unitPrice.toFixed(evt.unitPrice < 0.1 ? 4 : 2)}</div>
+                                      {hasIvaAdded && (
+                                        <div className="text-[9px] text-muted-foreground/70">Neto: ${evt.netUnitPrice.toFixed(evt.netUnitPrice < 0.1 ? 4 : 2)}</div>
+                                      )}
+                                    </TableCell>
+                                    <TableCell className="text-right font-bold text-foreground font-mono">
+                                      <div>${evt.lineTotal.toFixed(2)}</div>
+                                      {hasIvaAdded && (
+                                        <div className="text-[9px] font-normal text-emerald-600 dark:text-emerald-400">Neto ${evt.netLineTotal.toFixed(2)} + IVA</div>
+                                      )}
+                                    </TableCell>
+                                    <TableCell className="text-center">
+                                      <div className="flex items-center justify-center gap-1">
                                         <Button
                                           type="button"
+                                          variant="outline"
                                           size="sm"
-                                          disabled={!Number(customVal) || Number(customVal) <= 0}
-                                          className="h-6 px-2 text-[10px] font-bold bg-emerald-600 hover:bg-emerald-700 text-white"
+                                          className="h-7 px-2 text-[10px] gap-1 font-bold"
                                           onClick={() => {
-                                            const n = Number(customVal);
-                                            if (n > 0) {
-                                              handleQuickConvertPurchaseItem(evt.tx, evt.itemIndex, 'set', n);
-                                              setDetailConvertInputs(prev => ({ ...prev, [rowKey]: '' }));
-                                            }
+                                            setViewingProductDetail(null)
+                                            setEditingTransaction(evt.tx)
                                           }}
-                                          title="Establecer esta cantidad exacta de unidades manteniendo el monto total intacto"
                                         >
-                                          Fijar Unid.
+                                          <Pencil className="h-3 w-3" /> Factura
                                         </Button>
+                                        {evt.type === 'purchase' && (
+                                          <Button
+                                            type="button"
+                                            variant="outline"
+                                            size="icon"
+                                            className="h-7 w-7 border-rose-500/40 text-rose-500 hover:bg-rose-600 hover:text-white"
+                                            onClick={() => handleLinkInvoiceItemsToOc(evt.tx, [evt.itemIndex], '__UNMATCHED__')}
+                                            title="Desvincular este ítem de este renglón"
+                                          >
+                                            <X className="h-3.5 w-3.5" />
+                                          </Button>
+                                        )}
                                       </div>
-                                    </div>
-                                  </div>
-                                </TableCell>
-                              </TableRow>
-                            )}
-                          </React.Fragment>
-                        );
-                      });
-                    })()}
-                  </TableBody>
-                </Table>
-              </div>
+                                    </TableCell>
+                                  </TableRow>
+                                  {evt.type === 'purchase' && (
+                                    <TableRow className="bg-amber-500/5 border-b">
+                                      <TableCell colSpan={8} className="py-2 px-3 space-y-2">
+                                        {/* Fila 1: Desglosar Set / Caja / Paquete en Unidades (divide el precio unitario manteniendo el total exacto) */}
+                                        <div className="flex flex-wrap items-center justify-between gap-2">
+                                          <span className="text-[10px] font-bold text-amber-600 dark:text-amber-400">
+                                            📦 ¿Viene en Set / Paquete? Divide el precio entre unidades (total ${evt.lineTotal.toFixed(2)} exacto):
+                                          </span>
+                                          <div className="flex flex-wrap items-center gap-1">
+                                            {[
+                                              { mult: 2, label: '×2' },
+                                              { mult: 3, label: '×3' },
+                                              { mult: 4, label: '×4' },
+                                              { mult: 5, label: '×5' },
+                                              { mult: 6, label: '×6' },
+                                              { mult: 12, label: '×12' },
+                                              { mult: 100, label: '×100' },
+                                              { mult: 1000, label: '×1000' },
+                                            ].map(btn => (
+                                              <Button
+                                                key={btn.mult}
+                                                type="button"
+                                                size="sm"
+                                                variant="outline"
+                                                className="h-6 px-1.5 text-[10px] font-bold font-mono border-amber-500/40 text-amber-600 dark:text-amber-400 hover:bg-amber-500 hover:text-white"
+                                                onClick={() => handleQuickConvertPurchaseItem(evt.tx, evt.itemIndex, 'multiply', btn.mult)}
+                                                title={`Desglosar set de ${btn.mult} piezas: ${evt.quantity} × ${btn.mult} = ${evt.quantity * btn.mult} u. (P.U. baja a $${(evt.unitPrice / btn.mult).toFixed(2)})`}
+                                              >
+                                                {btn.label}
+                                              </Button>
+                                            ))}
+                                            <div className="flex items-center gap-1 pl-1.5 border-l border-border">
+                                              <Input
+                                                type="number"
+                                                step="any"
+                                                placeholder="Piezas o Unid."
+                                                value={customVal}
+                                                onChange={(e) => setDetailConvertInputs(prev => ({ ...prev, [rowKey]: e.target.value }))}
+                                                className="h-6 w-20 text-[10px] px-1.5 bg-background font-mono"
+                                              />
+                                              <Button
+                                                type="button"
+                                                size="sm"
+                                                variant="outline"
+                                                disabled={!Number(customVal) || Number(customVal) <= 0}
+                                                className="h-6 px-2 text-[10px] font-bold border-amber-500/50 text-amber-600 dark:text-amber-400 hover:bg-amber-600 hover:text-white"
+                                                onClick={() => {
+                                                  const n = Number(customVal);
+                                                  if (n > 0) {
+                                                    handleQuickConvertPurchaseItem(evt.tx, evt.itemIndex, 'multiply', n);
+                                                    setDetailConvertInputs(prev => ({ ...prev, [rowKey]: '' }));
+                                                  }
+                                                }}
+                                                title="Multiplicar cantidad por piezas que trae cada set/paquete (divide el precio unitario)"
+                                              >
+                                                × Set
+                                              </Button>
+                                              <Button
+                                                type="button"
+                                                size="sm"
+                                                disabled={!Number(customVal) || Number(customVal) <= 0}
+                                                className="h-6 px-2 text-[10px] font-bold bg-emerald-600 hover:bg-emerald-700 text-white"
+                                                onClick={() => {
+                                                  const n = Number(customVal);
+                                                  if (n > 0) {
+                                                    handleQuickConvertPurchaseItem(evt.tx, evt.itemIndex, 'set', n);
+                                                    setDetailConvertInputs(prev => ({ ...prev, [rowKey]: '' }));
+                                                  }
+                                                }}
+                                                title="Fijar esta cantidad total exacta de unidades manteniendo el monto total intacto"
+                                              >
+                                                = Unid.
+                                              </Button>
+                                            </div>
+                                          </div>
+                                        </div>
+
+                                        {/* Fila 2: Separar sobrante si sobran unidades que no van a este renglón */}
+                                        {evt.quantity > 1 && (
+                                          <div className={cn(
+                                            "flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-border/50",
+                                            hasExcessOverOc && "bg-blue-500/5 -mx-1 px-2 py-1 rounded"
+                                          )}>
+                                            <span className="text-[10px] text-muted-foreground">
+                                              ✂️ ¿Solo usas parte de estas <strong className="text-foreground">{evt.quantity} u.</strong> en este renglón? Separa el sobrante para no inflar el costo:
+                                            </span>
+                                            <div className="flex items-center gap-1.5">
+                                              {suggestedKeepForOc > 0 && suggestedKeepForOc < evt.quantity && (
+                                                <Button
+                                                  type="button"
+                                                  size="sm"
+                                                  variant="outline"
+                                                  className="h-6 px-2 text-[10px] font-bold border-blue-500/50 text-blue-600 dark:text-blue-400 hover:bg-blue-600 hover:text-white"
+                                                  onClick={() => handleSplitPurchaseItemForOc(evt.tx, evt.itemIndex, suggestedKeepForOc, viewingProductDetail.code)}
+                                                  title={`Asignar solo las ${suggestedKeepForOc} u. necesarias para completar la OC ($${(suggestedKeepForOc * evt.unitPrice).toFixed(2)}) y dejar ${evt.quantity - suggestedKeepForOc} u. como sobrante`}
+                                                >
+                                                  Usar solo {suggestedKeepForOc} u. (${(suggestedKeepForOc * evt.unitPrice).toFixed(2)})
+                                                </Button>
+                                              )}
+                                              <Input
+                                                type="number"
+                                                step="any"
+                                                placeholder="Ej: 50"
+                                                value={splitVal}
+                                                onChange={(e) => setDetailSplitInputs(prev => ({ ...prev, [rowKey]: e.target.value }))}
+                                                className="h-6 w-16 text-[10px] px-1.5 bg-background font-mono"
+                                              />
+                                              <Button
+                                                type="button"
+                                                size="sm"
+                                                variant="secondary"
+                                                disabled={!Number(splitVal) || Number(splitVal) <= 0 || Number(splitVal) >= evt.quantity}
+                                                className="h-6 px-2 text-[10px] font-bold"
+                                                onClick={() => {
+                                                  const n = Number(splitVal);
+                                                  if (n > 0 && n < evt.quantity) {
+                                                    handleSplitPurchaseItemForOc(evt.tx, evt.itemIndex, n, viewingProductDetail.code);
+                                                    setDetailSplitInputs(prev => ({ ...prev, [rowKey]: '' }));
+                                                  }
+                                                }}
+                                                title="Asignar solo esta cantidad a este renglón y separar el resto como sobrante sin alterar la factura"
+                                              >
+                                                ✂️ Separar
+                                              </Button>
+                                            </div>
+                                          </div>
+                                        )}
+                                      </TableCell>
+                                    </TableRow>
+                                  )}
+                                </React.Fragment>
+                              );
+                            })
+                          )}
+                        </TableBody>
+                      </Table>
+                    </div>
+                  </>
+                );
+              })()}
             </div>
           )}
 
