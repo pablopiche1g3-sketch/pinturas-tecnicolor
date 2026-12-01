@@ -99,49 +99,50 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
         <aside 
           className={cn(
             "relative z-40 flex flex-col border-r bg-card transition-all duration-300 ease-in-out shadow-sm h-screen sticky top-0 print:hidden",
-            isCollapsed ? "w-20" : "w-64"
+            isCollapsed ? "w-16" : "w-56"
           )}
         >
-          <div className="flex h-20 items-center justify-between px-6 border-b">
+          <div className="flex h-14 items-center justify-between px-4 border-b">
             {!isCollapsed && (
-              <div className="flex items-center gap-3">
-                <div className="h-9 w-9 rounded-xl bg-gradient-to-br from-primary to-accent flex items-center justify-center shadow-lg shadow-primary/20">
-                  <Palette className="h-5 w-5 text-primary-foreground" />
+              <div className="flex items-center gap-2.5">
+                <div className="h-8 w-8 rounded-xl bg-gradient-to-br from-primary to-accent flex items-center justify-center shadow-md shadow-primary/20">
+                  <Palette className="h-4 w-4 text-primary-foreground" />
                 </div>
                 <div className="flex flex-col leading-none">
-                  <span className="font-headline font-bold text-lg tracking-tight text-foreground">Tecnicolor</span>
-                  <span className="text-[10px] font-bold text-primary uppercase tracking-widest">Institucional</span>
+                  <span className="font-headline font-bold text-base tracking-tight text-foreground">Tecnicolor</span>
+                  <span className="text-[9px] font-bold text-primary uppercase tracking-widest">Institucional</span>
                 </div>
               </div>
             )}
             {isCollapsed && (
-              <div className="h-9 w-9 mx-auto rounded-xl bg-gradient-to-br from-primary to-accent flex items-center justify-center shadow-lg shadow-primary/20">
-                  <Palette className="h-5 w-5 text-primary-foreground" />
+              <div className="h-8 w-8 mx-auto rounded-xl bg-gradient-to-br from-primary to-accent flex items-center justify-center shadow-md shadow-primary/20">
+                  <Palette className="h-4 w-4 text-primary-foreground" />
               </div>
             )}
             <Button 
               variant="ghost" 
               size="icon" 
-              className="absolute -right-4 top-16 h-8 w-8 rounded-full border bg-card shadow-md hidden md:flex hover:bg-accent"
+              className="absolute -right-3.5 top-11 h-7 w-7 rounded-full border bg-card shadow-md hidden md:flex hover:bg-accent"
               onClick={() => setIsCollapsed(!isCollapsed)}
             >
-              {isCollapsed ? <ChevronRight className="h-4 w-4" /> : <ChevronLeft className="h-4 w-4" />}
+              {isCollapsed ? <ChevronRight className="h-3.5 w-3.5" /> : <ChevronLeft className="h-3.5 w-3.5" />}
             </Button>
           </div>
           <NavContent />
-          <div className="p-4 border-t mt-auto">
+          <div className="p-3 border-t mt-auto">
             {!isCollapsed && (
               <Button 
                 variant="outline" 
-                className="w-full flex items-center gap-2 text-muted-foreground hover:text-destructive hover:bg-destructive/10"
+                size="sm"
+                className="w-full h-8 flex items-center gap-2 text-muted-foreground hover:text-destructive hover:bg-destructive/10"
                 onClick={async () => {
                   const { getAuth, signOut } = await import('firebase/auth');
                   const auth = getAuth();
                   await signOut(auth);
                 }}
               >
-                <ShieldCheck className="h-4 w-4" />
-                <span className="text-xs font-bold uppercase">Cerrar Sesión</span>
+                <ShieldCheck className="h-3.5 w-3.5" />
+                <span className="text-[11px] font-bold uppercase">Cerrar Sesión</span>
               </Button>
             )}
           </div>
@@ -149,36 +150,36 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
       )}
 
       <div className="flex-1 flex flex-col min-w-0">
-        <header className="sticky top-0 z-30 flex h-20 items-center justify-between border-b bg-background/80 px-4 md:px-8 backdrop-blur-md print:hidden">
-          <div className="flex items-center gap-4">
+        <header className="sticky top-0 z-30 flex h-14 items-center justify-between border-b bg-background/85 px-4 md:px-6 backdrop-blur-md print:hidden">
+          <div className="flex items-center gap-3">
             {isMobile && (
               <Sheet open={isMobileMenuOpen} onOpenChange={setIsMobileMenuOpen}>
                 <SheetTrigger asChild>
-                  <Button variant="ghost" size="icon" className="md:hidden">
-                    <Menu className="h-6 w-6" />
+                  <Button variant="ghost" size="icon" className="md:hidden h-8 w-8">
+                    <Menu className="h-5 w-5" />
                   </Button>
                 </SheetTrigger>
-                <SheetContent side="left" className="w-72 p-0">
-                  <div className="h-20 flex items-center gap-3 px-6 border-b">
-                    <div className="h-9 w-9 rounded-xl bg-gradient-to-br from-primary to-accent flex items-center justify-center shadow-lg">
-                      <Palette className="h-5 w-5 text-primary-foreground" />
+                <SheetContent side="left" className="w-64 p-0">
+                  <div className="h-14 flex items-center gap-2.5 px-4 border-b">
+                    <div className="h-8 w-8 rounded-xl bg-gradient-to-br from-primary to-accent flex items-center justify-center shadow-md">
+                      <Palette className="h-4 w-4 text-primary-foreground" />
                     </div>
-                    <SheetTitle className="font-headline font-bold text-lg">Tecnicolor</SheetTitle>
+                    <SheetTitle className="font-headline font-bold text-base">Tecnicolor</SheetTitle>
                   </div>
                   <NavContent />
                 </SheetContent>
               </Sheet>
             )}
-            <h2 className="font-headline text-lg md:text-2xl font-bold tracking-tight text-foreground truncate max-w-[200px] md:max-w-none">
+            <h2 className="font-headline text-base md:text-xl font-bold tracking-tight text-foreground truncate max-w-[200px] md:max-w-none">
               {getPageTitle(pathname)}
             </h2>
           </div>
-          <div className="flex items-center gap-2 md:gap-4">
+          <div className="flex items-center gap-2 md:gap-3">
             <ThemeToggle />
           </div>
         </header>
 
-        <main className="flex-1 p-4 md:p-8 max-w-7xl mx-auto w-full print:p-0 print:max-w-none">
+        <main className="flex-1 px-3 py-4 md:px-6 md:py-5 max-w-[1720px] mx-auto w-full print:p-0 print:max-w-none">
           {children}
         </main>
       </div>

@@ -5938,46 +5938,48 @@ export default function InstitutionalModule() {
                  </div>
                </div>
 
-               <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
-                 <Card className="bg-primary/5 border-primary/20">
-                   <CardContent className="p-4 text-center">
-                     <p className="text-[10px] uppercase text-muted-foreground font-bold">Monto OC</p>
-                     <p className="text-xl font-black text-primary">${currentProject.targetSaleAmount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p>
+               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+                 <Card className="bg-card border-l-4 border-l-primary shadow-sm">
+                   <CardContent className="p-3">
+                     <p className="text-[10px] uppercase text-muted-foreground font-bold tracking-wide">Monto OC</p>
+                     <p className="text-lg font-black font-mono text-primary mt-0.5">
+                       ${currentProject.targetSaleAmount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                     </p>
                    </CardContent>
                  </Card>
-                 <Card className="bg-green-50 border-green-200">
-                   <CardContent className="p-4 text-center">
-                     <p className="text-[10px] uppercase text-green-600/70 font-bold">Total Facturado</p>
-                     <p className="text-xl font-black text-green-600">
+                 <Card className="bg-card border-l-4 border-l-emerald-500 shadow-sm">
+                   <CardContent className="p-3">
+                     <p className="text-[10px] uppercase text-muted-foreground font-bold tracking-wide">Total Facturado</p>
+                     <p className="text-lg font-black font-mono text-emerald-600 dark:text-emerald-400 mt-0.5">
                        ${currentProjectAnalytics.totalSalesAmount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                      </p>
                    </CardContent>
                  </Card>
-                 <Card className="bg-rose-50 border-rose-200">
-                   <CardContent className="p-4 text-center">
-                     <p className="text-[10px] uppercase text-rose-600/70 font-bold">Total Compras</p>
-                     <p className="text-xl font-black text-rose-600">
+                 <Card className="bg-card border-l-4 border-l-rose-500 shadow-sm">
+                   <CardContent className="p-3">
+                     <p className="text-[10px] uppercase text-muted-foreground font-bold tracking-wide">Total Compras</p>
+                     <p className="text-lg font-black font-mono text-rose-600 dark:text-rose-400 mt-0.5">
                        ${currentProjectAnalytics.totalPurchasesAmount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                      </p>
                    </CardContent>
                  </Card>
-                 <Card className="bg-orange-50 border-orange-200">
-                    <CardContent className="p-4 text-center">
-                      <p className="text-[10px] uppercase text-orange-600/70 font-bold">Saldo Pendiente OC</p>
-                      <p className="text-xl font-black text-orange-600">
-                        ${(currentProject.targetSaleAmount - currentProjectAnalytics.totalSalesAmount).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                      </p>
-                    </CardContent>
-                  </Card>
-                  <Card className="bg-blue-50 border-blue-200">
-                    <CardContent className="p-4 text-center">
-                      <p className="text-[10px] uppercase text-blue-600/70 font-bold">Total Remitido</p>
-                      <p className="text-xl font-black text-blue-600">
-                        ${currentProjectAnalytics.totalRemittedAmount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                      </p>
-                    </CardContent>
-                  </Card>
-                </div>
+                 <Card className="bg-card border-l-4 border-l-amber-500 shadow-sm">
+                   <CardContent className="p-3">
+                     <p className="text-[10px] uppercase text-muted-foreground font-bold tracking-wide">Saldo Pendiente OC</p>
+                     <p className="text-lg font-black font-mono text-amber-600 dark:text-amber-400 mt-0.5">
+                       ${(currentProject.targetSaleAmount - currentProjectAnalytics.totalSalesAmount).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                     </p>
+                   </CardContent>
+                 </Card>
+                 <Card className="bg-card border-l-4 border-l-blue-500 shadow-sm">
+                   <CardContent className="p-3">
+                     <p className="text-[10px] uppercase text-muted-foreground font-bold tracking-wide">Total Remitido</p>
+                     <p className="text-lg font-black font-mono text-blue-600 dark:text-blue-400 mt-0.5">
+                       ${currentProjectAnalytics.totalRemittedAmount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                     </p>
+                   </CardContent>
+                 </Card>
+               </div>
 
                 {(() => {
                   const { allChildComponents, productRows } = currentProjectAnalytics;
@@ -6104,10 +6106,10 @@ export default function InstitutionalModule() {
                           </CardHeader>
 
                           {!isQuickBoardCollapsed && (
-                            <CardContent className="p-4">
-                              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                            <CardContent className="p-3">
+                              <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
                                 {/* COLUMNA IZQUIERDA: PENDIENTE DE INGRESAR / ENVIAR */}
-                                <div className="rounded-xl border border-amber-500/30 bg-amber-500/[0.03] flex flex-col overflow-hidden">
+                                <div className="rounded-xl border border-amber-500/30 bg-amber-500/[0.03] flex flex-col overflow-hidden min-w-0">
                                   <div className="p-3 border-b border-amber-500/20 bg-amber-500/10 space-y-2">
                                     <div className="flex items-center justify-between gap-2">
                                       <div className="flex items-center gap-2">
@@ -6144,95 +6146,93 @@ export default function InstitutionalModule() {
                                     </div>
                                   </div>
 
-                                  <ScrollArea className="h-[340px]">
-                                    <div className="divide-y divide-border/60">
-                                      {visiblePendingRows.length === 0 ? (
-                                        <div className="py-12 px-4 text-center text-xs text-muted-foreground space-y-1.5">
-                                          <CheckCircle2 className="h-8 w-8 mx-auto text-emerald-500 opacity-80" />
-                                          <p className="font-bold text-foreground">¡Nada pendiente en esta categoría!</p>
-                                          <p className="text-[11px]">Todos los productos de este filtro ya están cubiertos.</p>
-                                        </div>
-                                      ) : (
-                                        visiblePendingRows.map((row) => {
-                                          const req = row.ep.quantity || 1;
-                                          const faltaComprar = Math.max(0, req - row.costQty);
-                                          const faltaEnviar = Math.max(0, req - row.deliveredQty);
-                                          const faltaFacturar = Math.max(0, req - row.saleQty);
-                                          const listoEnBodega = faltaComprar === 0 && faltaEnviar > 0;
+                                  <div className="max-h-[380px] overflow-y-auto overflow-x-hidden divide-y divide-border/60">
+                                    {visiblePendingRows.length === 0 ? (
+                                      <div className="py-12 px-4 text-center text-xs text-muted-foreground space-y-1.5">
+                                        <CheckCircle2 className="h-8 w-8 mx-auto text-emerald-500 opacity-80" />
+                                        <p className="font-bold text-foreground">¡Nada pendiente en esta categoría!</p>
+                                        <p className="text-[11px]">Todos los productos de este filtro ya están cubiertos.</p>
+                                      </div>
+                                    ) : (
+                                      visiblePendingRows.map((row) => {
+                                        const req = row.ep.quantity || 1;
+                                        const faltaComprar = Math.max(0, req - row.costQty);
+                                        const faltaEnviar = Math.max(0, req - row.deliveredQty);
+                                        const faltaFacturar = Math.max(0, req - row.saleQty);
+                                        const listoEnBodega = faltaComprar === 0 && faltaEnviar > 0;
 
-                                          return (
-                                            <div
-                                              key={`pend-${row.ep.code}-${row.ep.description}`}
-                                              className="p-2.5 hover:bg-amber-500/[0.06] transition-colors flex items-start justify-between gap-2"
-                                            >
-                                              <div className="min-w-0 flex-1 space-y-1">
-                                                <div className="flex items-center gap-1.5">
-                                                  <Badge variant="outline" className="text-[9px] font-mono py-0 px-1.5 shrink-0">
-                                                    {row.ep.code}
-                                                  </Badge>
-                                                  <p
-                                                    className="text-xs font-semibold text-foreground truncate"
-                                                    title={row.ep.description}
-                                                  >
-                                                    {row.ep.description}
-                                                  </p>
-                                                </div>
-                                                <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
-                                                  {faltaComprar > 0 && (
-                                                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-700 dark:text-rose-300 font-bold font-mono">
-                                                      Falta ingresar: {faltaComprar}/{req}
-                                                    </span>
-                                                  )}
-                                                  {listoEnBodega && (
-                                                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-blue-500/15 text-blue-700 dark:text-blue-300 font-bold">
-                                                      ✓ En bodega · Listo p/ enviar
-                                                    </span>
-                                                  )}
-                                                  {faltaEnviar > 0 && (
-                                                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-800 dark:text-amber-300 font-bold font-mono">
-                                                      Por enviar: {faltaEnviar}
-                                                    </span>
-                                                  )}
-                                                  {faltaFacturar > 0 && faltaEnviar === 0 && (
-                                                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-purple-500/15 text-purple-700 dark:text-purple-300 font-bold font-mono">
-                                                      Por facturar: {faltaFacturar}
-                                                    </span>
-                                                  )}
-                                                </div>
+                                        return (
+                                          <div
+                                            key={`pend-${row.ep.code}-${row.ep.description}`}
+                                            className="px-3 py-2 hover:bg-amber-500/[0.06] transition-colors grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2.5"
+                                          >
+                                            <div className="min-w-0 space-y-1">
+                                              <div className="flex items-start gap-1.5">
+                                                <Badge variant="outline" className="text-[9px] font-mono py-0 px-1.5 shrink-0 mt-0.5">
+                                                  {row.ep.code}
+                                                </Badge>
+                                                <p
+                                                  className="text-xs font-semibold text-foreground line-clamp-2 leading-snug break-words"
+                                                  title={row.ep.description}
+                                                >
+                                                  {row.ep.description}
+                                                </p>
                                               </div>
-
-                                              <Button
-                                                type="button"
-                                                variant="outline"
-                                                size="sm"
-                                                className="h-7 px-2 text-[10px] font-bold shrink-0 gap-1 border-amber-500/40 hover:bg-amber-500/10"
-                                                onClick={() => {
-                                                  setLinkInvoiceTxId('')
-                                                  setLinkInvoiceSearch('')
-                                                  setLinkItemFilter('')
-                                                  setIsLinkingInvoicePanelOpen(faltaComprar > 0)
-                                                  setViewingProductDetail({
-                                                    code: row.ep.code,
-                                                    description: row.ep.description,
-                                                    expectedQty: row.ep.quantity,
-                                                    expectedPrice: row.ep.unitPrice,
-                                                  })
-                                                }}
-                                                title="Ver compras o vincular factura manualmente a este renglón"
-                                              >
-                                                <Link2 className="h-3 w-3 text-blue-500" />
-                                                {faltaComprar > 0 ? 'Vincular' : 'Ver'}
-                                              </Button>
+                                              <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                                                {faltaComprar > 0 && (
+                                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-700 dark:text-rose-300 font-bold font-mono">
+                                                    Falta ingresar: {faltaComprar}/{req}
+                                                  </span>
+                                                )}
+                                                {listoEnBodega && (
+                                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-blue-500/15 text-blue-700 dark:text-blue-300 font-bold">
+                                                    ✓ En bodega · Listo p/ enviar
+                                                  </span>
+                                                )}
+                                                {faltaEnviar > 0 && (
+                                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-800 dark:text-amber-300 font-bold font-mono">
+                                                    Por enviar: {faltaEnviar}
+                                                  </span>
+                                                )}
+                                                {faltaFacturar > 0 && faltaEnviar === 0 && (
+                                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-purple-500/15 text-purple-700 dark:text-purple-300 font-bold font-mono">
+                                                    Por facturar: {faltaFacturar}
+                                                  </span>
+                                                )}
+                                              </div>
                                             </div>
-                                          );
-                                        })
-                                      )}
-                                    </div>
-                                  </ScrollArea>
+
+                                            <Button
+                                              type="button"
+                                              variant="outline"
+                                              size="sm"
+                                              className="h-7 px-2.5 text-[10px] font-bold shrink-0 gap-1 border-amber-500/40 hover:bg-amber-500/10"
+                                              onClick={() => {
+                                                setLinkInvoiceTxId('')
+                                                setLinkInvoiceSearch('')
+                                                setLinkItemFilter('')
+                                                setIsLinkingInvoicePanelOpen(faltaComprar > 0)
+                                                setViewingProductDetail({
+                                                  code: row.ep.code,
+                                                  description: row.ep.description,
+                                                  expectedQty: row.ep.quantity,
+                                                  expectedPrice: row.ep.unitPrice,
+                                                })
+                                              }}
+                                              title="Ver compras o vincular factura manualmente a este renglón"
+                                            >
+                                              <Link2 className="h-3 w-3 text-blue-500" />
+                                              {faltaComprar > 0 ? 'Vincular' : 'Ver'}
+                                            </Button>
+                                          </div>
+                                        );
+                                      })
+                                    )}
+                                  </div>
                                 </div>
 
                                 {/* COLUMNA DERECHA: INGRESADO / ENVIADO / FACTURADO */}
-                                <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/[0.03] flex flex-col overflow-hidden">
+                                <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/[0.03] flex flex-col overflow-hidden min-w-0">
                                   <div className="p-3 border-b border-emerald-500/20 bg-emerald-500/10 space-y-2">
                                     <div className="flex items-center justify-between gap-2">
                                       <div className="flex items-center gap-2">
@@ -6269,109 +6269,107 @@ export default function InstitutionalModule() {
                                     </div>
                                   </div>
 
-                                  <ScrollArea className="h-[340px]">
-                                    <div className="divide-y divide-border/60">
-                                      {visibleDoneRows.length === 0 ? (
-                                        <div className="py-12 px-4 text-center text-xs text-muted-foreground space-y-1.5">
-                                          <Package className="h-8 w-8 mx-auto opacity-30" />
-                                          <p className="font-bold text-foreground">Sin movimientos registrados aún</p>
-                                          <p className="text-[11px]">
-                                            Aquí aparecerán los productos en cuanto ingreses compras, remisiones o facturas de venta.
-                                          </p>
-                                        </div>
-                                      ) : (
-                                        visibleDoneRows.map((row) => {
-                                          const req = row.ep.quantity || 1;
-                                          const fullyBought = row.costQty >= req;
-                                          const fullyDelivered = row.deliveredQty >= req;
-                                          const fullyInvoiced = row.saleQty >= req;
+                                  <div className="max-h-[380px] overflow-y-auto overflow-x-hidden divide-y divide-border/60">
+                                    {visibleDoneRows.length === 0 ? (
+                                      <div className="py-12 px-4 text-center text-xs text-muted-foreground space-y-1.5">
+                                        <Package className="h-8 w-8 mx-auto opacity-30" />
+                                        <p className="font-bold text-foreground">Sin movimientos registrados aún</p>
+                                        <p className="text-[11px]">
+                                          Aquí aparecerán los productos en cuanto ingreses compras, remisiones o facturas de venta.
+                                        </p>
+                                      </div>
+                                    ) : (
+                                      visibleDoneRows.map((row) => {
+                                        const req = row.ep.quantity || 1;
+                                        const fullyBought = row.costQty >= req;
+                                        const fullyDelivered = row.deliveredQty >= req;
+                                        const fullyInvoiced = row.saleQty >= req;
 
-                                          return (
-                                            <div
-                                              key={`done-${row.ep.code}-${row.ep.description}`}
-                                              onClick={() => {
-                                                setIsLinkingInvoicePanelOpen(false)
-                                                setViewingProductDetail({
-                                                  code: row.ep.code,
-                                                  description: row.ep.description,
-                                                  expectedQty: row.ep.quantity,
-                                                  expectedPrice: row.ep.unitPrice,
-                                                })
-                                              }}
-                                              className="p-2.5 hover:bg-emerald-500/[0.07] transition-colors cursor-pointer flex items-start justify-between gap-2"
-                                            >
-                                              <div className="min-w-0 flex-1 space-y-1">
-                                                <div className="flex items-center gap-1.5">
-                                                  <Badge variant="outline" className="text-[9px] font-mono py-0 px-1.5 shrink-0">
-                                                    {row.ep.code}
-                                                  </Badge>
-                                                  <p
-                                                    className="text-xs font-semibold text-foreground truncate"
-                                                    title={row.ep.description}
-                                                  >
-                                                    {row.ep.description}
-                                                  </p>
-                                                </div>
-                                                <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono">
-                                                  {(row.costQty > 0 || row.costTotal > 0) && (
-                                                    <span
-                                                      className={cn(
-                                                        "px-1.5 py-0.5 rounded font-bold",
-                                                        fullyBought
-                                                          ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                                                          : "bg-blue-500/15 text-blue-700 dark:text-blue-300"
-                                                      )}
-                                                    >
-                                                      {fullyBought ? '✓ ' : ''}Ingresado: {row.costQty}/{req}
-                                                    </span>
-                                                  )}
-                                                  {row.deliveredQty > 0 && (
-                                                    <span
-                                                      className={cn(
-                                                        "px-1.5 py-0.5 rounded font-bold",
-                                                        fullyDelivered
-                                                          ? "bg-indigo-500/20 text-indigo-700 dark:text-indigo-300"
-                                                          : "bg-indigo-500/10 text-indigo-600 dark:text-indigo-400"
-                                                      )}
-                                                    >
-                                                      {fullyDelivered ? '✓ ' : ''}Enviado: {row.deliveredQty}/{req}
-                                                    </span>
-                                                  )}
-                                                  {row.saleQty > 0 && (
-                                                    <span
-                                                      className={cn(
-                                                        "px-1.5 py-0.5 rounded font-bold",
-                                                        fullyInvoiced
-                                                          ? "bg-green-600 text-white"
-                                                          : "bg-green-500/15 text-green-700 dark:text-green-300"
-                                                      )}
-                                                    >
-                                                      {fullyInvoiced ? '✓ ' : ''}Facturado: {row.saleQty}/{req}
-                                                    </span>
-                                                  )}
-                                                </div>
+                                        return (
+                                          <div
+                                            key={`done-${row.ep.code}-${row.ep.description}`}
+                                            onClick={() => {
+                                              setIsLinkingInvoicePanelOpen(false)
+                                              setViewingProductDetail({
+                                                code: row.ep.code,
+                                                description: row.ep.description,
+                                                expectedQty: row.ep.quantity,
+                                                expectedPrice: row.ep.unitPrice,
+                                              })
+                                            }}
+                                            className="px-3 py-2 hover:bg-emerald-500/[0.07] transition-colors cursor-pointer grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2.5"
+                                          >
+                                            <div className="min-w-0 space-y-1">
+                                              <div className="flex items-start gap-1.5">
+                                                <Badge variant="outline" className="text-[9px] font-mono py-0 px-1.5 shrink-0 mt-0.5">
+                                                  {row.ep.code}
+                                                </Badge>
+                                                <p
+                                                  className="text-xs font-semibold text-foreground line-clamp-2 leading-snug break-words"
+                                                  title={row.ep.description}
+                                                >
+                                                  {row.ep.description}
+                                                </p>
                                               </div>
-
-                                              <div className="text-right shrink-0 font-mono text-[10px]">
-                                                {row.costTotal > 0 && (
-                                                  <div className="font-bold text-foreground">
-                                                    ${row.costTotal.toFixed(2)}
-                                                  </div>
+                                              <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono">
+                                                {(row.costQty > 0 || row.costTotal > 0) && (
+                                                  <span
+                                                    className={cn(
+                                                      "px-1.5 py-0.5 rounded font-bold",
+                                                      fullyBought
+                                                        ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                                                        : "bg-blue-500/15 text-blue-700 dark:text-blue-300"
+                                                    )}
+                                                  >
+                                                    {fullyBought ? '✓ ' : ''}Ingresado: {row.costQty}/{req}
+                                                  </span>
                                                 )}
-                                                {row.saleTotal > 0 ? (
-                                                  <div className="text-emerald-600 dark:text-emerald-400 font-bold">
-                                                    Fact: ${row.saleTotal.toFixed(2)}
-                                                  </div>
-                                                ) : (
-                                                  <div className="text-muted-foreground">IVA inc.</div>
+                                                {row.deliveredQty > 0 && (
+                                                  <span
+                                                    className={cn(
+                                                      "px-1.5 py-0.5 rounded font-bold",
+                                                      fullyDelivered
+                                                        ? "bg-indigo-500/20 text-indigo-700 dark:text-indigo-300"
+                                                        : "bg-indigo-500/10 text-indigo-600 dark:text-indigo-400"
+                                                    )}
+                                                  >
+                                                    {fullyDelivered ? '✓ ' : ''}Enviado: {row.deliveredQty}/{req}
+                                                  </span>
+                                                )}
+                                                {row.saleQty > 0 && (
+                                                  <span
+                                                    className={cn(
+                                                      "px-1.5 py-0.5 rounded font-bold",
+                                                      fullyInvoiced
+                                                        ? "bg-green-600 text-white"
+                                                        : "bg-green-500/15 text-green-700 dark:text-green-300"
+                                                    )}
+                                                  >
+                                                    {fullyInvoiced ? '✓ ' : ''}Facturado: {row.saleQty}/{req}
+                                                  </span>
                                                 )}
                                               </div>
                                             </div>
-                                          );
-                                        })
-                                      )}
-                                    </div>
-                                  </ScrollArea>
+
+                                            <div className="text-right shrink-0 font-mono text-[10px] pl-1">
+                                              {row.costTotal > 0 && (
+                                                <div className="font-bold text-foreground">
+                                                  ${row.costTotal.toFixed(2)}
+                                                </div>
+                                              )}
+                                              {row.saleTotal > 0 ? (
+                                                <div className="text-emerald-600 dark:text-emerald-400 font-bold">
+                                                  Fact: ${row.saleTotal.toFixed(2)}
+                                                </div>
+                                              ) : (
+                                                <div className="text-muted-foreground">IVA inc.</div>
+                                              )}
+                                            </div>
+                                          </div>
+                                        );
+                                      })
+                                    )}
+                                  </div>
                                 </div>
                               </div>
                             </CardContent>
