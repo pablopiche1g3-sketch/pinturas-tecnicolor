@@ -12,7 +12,8 @@ import {
   Timestamp,
   Firestore,
   addDoc,
-  arrayUnion
+  arrayUnion,
+  writeBatch
 } from 'firebase/firestore';
 
 function sanitizeForFirestore<T>(data: T): T {
@@ -67,12 +68,17 @@ export interface InventoryItem {
 
 export interface CatalogProduct {
   id: string;
-  code: string;
-  description: string;
-  category?: string;
-  unit: string;
-  costoLista: number;           // Costo Lista con IVA incluido
-  precioPublico: number;        // Precio de venta al público (con IVA)
+  brand?: string;               // Marca (ej. Loxon, Superpaint Interior)
+  subBrand?: string;            // Sub-Marca (ej. Loxon Xp)
+  code: string;                 // CODIGOS (ej. A24W451-1, A24W451-5)
+  lineType?: string;            // LN / PE / NUEVO
+  description: string;          // DESCRIPCION DEL PRODUCTO
+  category?: string;            // Línea / Hoja Excel (ej. Linea Arquitectonica, Linea Industria)
+  unit: string;                 // Presentación (Cubeta 5 Gal, Galón, Cuarto 1/4 Gal, etc.)
+  padSinIva?: number;           // PAD SIN IVA (Costo Distribuidor neto)
+  costoLista: number;           // PAD CON IVA (Costo Lista con 13% IVA incluido)
+  psmSinIva?: number;           // PSM SIN IVA (Precio Sugerido Mercado neto)
+  precioPublico: number;        // PSM CON IVA (Precio Público / Mercado con 13% IVA)
   isTightMargin?: boolean;      // Marcado explícitamente como producto de margen ajustado (exento de reglas estándar)
   manualMarginPct?: number | null; // % de margen manual preferido para este producto (opcional)
   notes?: string;
@@ -223,8 +229,10 @@ interface LedgerActions {
   updateInventoryQuantity: (db: Firestore, id: string, newQuantity: number) => void;
   addCatalogProduct: (db: Firestore, product: Omit<CatalogProduct, 'id' | 'createdAt'>) => Promise<string>;
   addCatalogProductsBatch: (db: Firestore, products: Omit<CatalogProduct, 'id' | 'createdAt'>[]) => Promise<number>;
+  upsertCatalogProductsBatch: (db: Firestore, products: Omit<CatalogProduct, 'id' | 'createdAt'>[]) => Promise<{ added: number; updated: number }>;
   updateCatalogProduct: (db: Firestore, id: string, updates: Partial<CatalogProduct>) => Promise<void>;
   deleteCatalogProduct: (db: Firestore, id: string) => Promise<void>;
+  clearCatalogProducts: (db: Firestore) => Promise<number>;
   addDocumentToProject: (db: Firestore, projectId: string, document: Omit<ProjectDocument, 'id' | 'createdAt'>) => void;
   deleteDocumentFromProject: (db: Firestore, projectId: string, documentId: string) => void;
   addReminder: (db: Firestore, reminder: Omit<Reminder, 'id' | 'createdAt' | 'isCompleted'>) => void;
@@ -446,18 +454,86 @@ export const useLedgerStore = create<LedgerState & LedgerActions>((set, get) => 
   },
 
   addCatalogProductsBatch: async (db, products) => {
-    let added = 0;
+    const CHUNK_SIZE = 400;
     const now = new Date().toISOString();
-    for (const prod of products) {
-      const clean = sanitizeForFirestore({
-        ...prod,
-        createdAt: now,
-        updatedAt: now,
-      });
-      await addDoc(collection(db, 'catalogProducts'), clean);
-      added++;
+    let added = 0;
+    for (let i = 0; i < products.length; i += CHUNK_SIZE) {
+      const chunk = products.slice(i, i + CHUNK_SIZE);
+      const batch = writeBatch(db);
+      for (const prod of chunk) {
+        const ref = doc(collection(db, 'catalogProducts'));
+        batch.set(
+          ref,
+          sanitizeForFirestore({
+            ...prod,
+            createdAt: now,
+            updatedAt: now,
+          })
+        );
+        added++;
+      }
+      await batch.commit();
     }
     return added;
+  },
+
+  upsertCatalogProductsBatch: async (db, products) => {
+    const existingByCode = new Map<string, CatalogProduct>();
+    const existingByDesc = new Map<string, CatalogProduct>();
+    for (const ep of get().catalogProducts) {
+      const cKey = (ep.code || '').trim().toUpperCase();
+      if (cKey && cKey !== 'S/C') existingByCode.set(cKey, ep);
+      const dKey = (ep.description || '').trim().toUpperCase();
+      if (dKey) existingByDesc.set(dKey, ep);
+    }
+
+    const CHUNK_SIZE = 400;
+    const now = new Date().toISOString();
+    let added = 0;
+    let updated = 0;
+
+    for (let i = 0; i < products.length; i += CHUNK_SIZE) {
+      const chunk = products.slice(i, i + CHUNK_SIZE);
+      const batch = writeBatch(db);
+      for (const prod of chunk) {
+        const cKey = (prod.code || '').trim().toUpperCase();
+        const dKey = (prod.description || '').trim().toUpperCase();
+        const match = (cKey && cKey !== 'S/C' ? existingByCode.get(cKey) : undefined) || existingByDesc.get(dKey);
+
+        if (match) {
+          const ref = doc(db, 'catalogProducts', match.id);
+          batch.update(
+            ref,
+            sanitizeForFirestore({
+              ...prod,
+              // Preservar configuración manual previa si el Excel no trae sobreescritura
+              isTightMargin: prod.isTightMargin ?? match.isTightMargin ?? false,
+              manualMarginPct:
+                prod.manualMarginPct !== undefined && prod.manualMarginPct !== null
+                  ? prod.manualMarginPct
+                  : (match.manualMarginPct ?? null),
+              updatedAt: now,
+            }) as any
+          );
+          updated++;
+        } else {
+          const ref = doc(collection(db, 'catalogProducts'));
+          const newDocData = sanitizeForFirestore({
+            ...prod,
+            createdAt: now,
+            updatedAt: now,
+          });
+          batch.set(ref, newDocData);
+          if (cKey && cKey !== 'S/C') {
+            existingByCode.set(cKey, { ...newDocData, id: ref.id } as CatalogProduct);
+          }
+          added++;
+        }
+      }
+      await batch.commit();
+    }
+
+    return { added, updated };
   },
 
   updateCatalogProduct: async (db, id, updates) => {
@@ -477,6 +553,21 @@ export const useLedgerStore = create<LedgerState & LedgerActions>((set, get) => 
       catalogProducts: state.catalogProducts.filter((p) => p.id !== id),
     }));
     await deleteDoc(doc(db, 'catalogProducts', id));
+  },
+
+  clearCatalogProducts: async (db) => {
+    const all = get().catalogProducts;
+    const CHUNK_SIZE = 400;
+    for (let i = 0; i < all.length; i += CHUNK_SIZE) {
+      const chunk = all.slice(i, i + CHUNK_SIZE);
+      const batch = writeBatch(db);
+      for (const p of chunk) {
+        batch.delete(doc(db, 'catalogProducts', p.id));
+      }
+      await batch.commit();
+    }
+    set({ catalogProducts: [] });
+    return all.length;
   },
 
   addDocumentToProject: (db, projectId, document) => {

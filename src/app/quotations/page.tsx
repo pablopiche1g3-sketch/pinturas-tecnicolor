@@ -131,25 +131,71 @@ const UNIDADES_COMUNES = [
 ]
 
 const CATEGORIAS_COMUNES = [
-  "Látex / Arquitectónica",
-  "Epóxica / Industrial",
-  "Esmalte / Anticorrosivo",
-  "Sellador / Primer",
-  "Impermeabilizante",
-  "Barniz / Madera",
-  "Solventes / Thinners",
-  "Herramientas / Brochas",
-  "Ferretería / Seguridad",
+  "Linea Arquitectonica",
+  "tinte",
+  "Linea Industria",
+  "Tintes Industria",
+  "Linea Importados",
+  "Linea Madera",
+  "Tintes Madera",
+  "Linea Automotriz",
+  "Linea Solventes",
+  "Linea Asociados",
+  "Linea Equipos Graco",
+  "Promocionales",
   "Otros",
 ]
 
 const COMPANY_PROFILE_STORAGE_KEY = "tecnicolor_pdf_company_profile_v1"
+const CATALOG_PAGE_SIZE = 50
 
 const clampMargin = (pct: number) => Math.max(0, Math.min(95, Number.isFinite(pct) ? pct : 0))
 const marginToDivisor = (pct: number) => Number((1 - clampMargin(pct) / 100).toFixed(4))
 const divisorToMargin = (div: number) => {
   const safeDiv = div > 0.05 && div <= 1 ? div : 0.79
   return Number(((1 - safeDiv) * 100).toFixed(2))
+}
+
+const normalizeHeaderText = (val: any): string =>
+  String(val ?? "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toUpperCase()
+
+const parseExcelMoney = (val: any): number => {
+  if (typeof val === "number") return Number.isFinite(val) ? Number(val.toFixed(2)) : 0
+  let s = String(val ?? "").replace(/[$€£\s]/g, "").trim()
+  if (!s || s === "-" || s === "N/A") return 0
+  // Formato latino/europeo: "31,54" o "1.245,90"
+  if (s.includes(",") && !s.includes(".")) {
+    s = s.replace(",", ".")
+  } else if (s.includes(",") && s.includes(".")) {
+    if (s.lastIndexOf(",") > s.lastIndexOf(".")) {
+      s = s.replace(/\./g, "").replace(",", ".")
+    } else {
+      s = s.replace(/,/g, "")
+    }
+  }
+  const n = Number(s)
+  return Number.isFinite(n) ? Number(n.toFixed(2)) : 0
+}
+
+const detectUnitFromCodeAndDesc = (code: string, desc: string): string => {
+  const c = (code || "").trim().toUpperCase()
+  const d = (desc || "").trim().toUpperCase()
+  if (/-55$/.test(c) || d.includes("BARRIL") || d.includes("TAMBOR")) return "Barril 55 Gal"
+  if (/-5G?$/.test(c) || d.includes("CUBETA") || d.includes("5 GL") || d.includes("5 GAL")) return "Cubeta 5 Gal"
+  if (/-1\/4$/.test(c) || d.includes("1/4") || d.includes("CUARTO")) return "Cuarto (1/4 Gal)"
+  if (/-1\/8$/.test(c) || d.includes("1/8")) return "Octavo (1/8 Gal)"
+  if (/-1\/16$/.test(c)) return "1/16 Gal"
+  if (/-1\/32$/.test(c)) return "1/32 Gal"
+  if (/-1$/.test(c) || /-GL$/.test(c) || d.includes("GALON") || d.includes("GALÓN")) return "Galón"
+  if (d.includes("KIT")) return "Kit"
+  if (d.includes("SPRAY") || d.includes("AEROSOL")) return "Spray"
+  if (d.includes("LITRO") || /-LT$/.test(c)) return "Litro"
+  return "Unidad"
 }
 
 export default function QuotationsPage() {
@@ -165,8 +211,10 @@ export default function QuotationsPage() {
     addProject,
     addCatalogProduct,
     addCatalogProductsBatch,
+    upsertCatalogProductsBatch,
     updateCatalogProduct,
     deleteCatalogProduct,
+    clearCatalogProducts,
   } = useLedgerStore()
 
   // Pestaña activa principal
@@ -210,15 +258,22 @@ export default function QuotationsPage() {
   // Gestor de Listado de Productos (Catálogo)
   const [catalogSearch, setCatalogSearch] = React.useState("")
   const [catalogCategoryFilter, setCatalogCategoryFilter] = React.useState<string>("all")
+  const [catalogBrandFilter, setCatalogBrandFilter] = React.useState<string>("all")
   const [catalogOnlyTightFilter, setCatalogOnlyTightFilter] = React.useState<boolean>(false)
+  const [catalogPage, setCatalogPage] = React.useState<number>(1)
   const [isProductModalOpen, setIsProductModalOpen] = React.useState(false)
   const [editingCatalogProduct, setEditingCatalogProduct] = React.useState<CatalogProduct | null>(null)
   const [productForm, setProductForm] = React.useState({
+    brand: "",
+    subBrand: "",
     code: "",
+    lineType: "LN",
     description: "",
-    category: "Látex / Arquitectónica",
+    category: "Linea Arquitectonica",
     unit: "Galón",
+    padSinIva: 0,
     costoLista: 0,
+    psmSinIva: 0,
     precioPublico: 0,
     isTightMargin: false,
     manualMarginPct: "" as string,
@@ -363,6 +418,9 @@ export default function QuotationsPage() {
       string,
       {
         id?: string
+        brand?: string
+        subBrand?: string
+        lineType?: string
         code: string
         description: string
         category: string
@@ -380,6 +438,9 @@ export default function QuotationsPage() {
       const key = `${(cp.code || "").trim().toUpperCase()}::${(cp.description || "").trim().toUpperCase()}`
       map.set(key, {
         id: cp.id,
+        brand: cp.brand || "",
+        subBrand: cp.subBrand || "",
+        lineType: cp.lineType || "",
         code: cp.code || "S/C",
         description: cp.description.trim(),
         category: cp.category || "General",
@@ -389,7 +450,7 @@ export default function QuotationsPage() {
         isTightMargin: Boolean(cp.isTightMargin),
         manualMarginPct: cp.manualMarginPct,
         source: "catalogo",
-        sourceLabel: "Catálogo",
+        sourceLabel: [cp.brand, cp.category].filter(Boolean).join(" • ") || "Catálogo",
       })
     })
 
@@ -436,15 +497,17 @@ export default function QuotationsPage() {
 
   const filteredQuickAdd = React.useMemo(() => {
     const q = quickAddQuery.trim().toLowerCase()
-    if (!q) return unifiedQuickCatalog.slice(0, 8)
+    if (!q) return unifiedQuickCatalog.slice(0, 10)
     return unifiedQuickCatalog
       .filter(
         (p) =>
           p.description.toLowerCase().includes(q) ||
           p.code.toLowerCase().includes(q) ||
+          (p.brand || "").toLowerCase().includes(q) ||
+          (p.subBrand || "").toLowerCase().includes(q) ||
           p.category.toLowerCase().includes(q)
       )
-      .slice(0, 12)
+      .slice(0, 15)
   }, [unifiedQuickCatalog, quickAddQuery])
 
   // Motor de cálculo inteligente por ítem (Automático + Manual + Excepción Margen Ajustado)
@@ -1328,11 +1391,16 @@ export default function QuotationsPage() {
   const openCreateCatalogModal = () => {
     setEditingCatalogProduct(null)
     setProductForm({
+      brand: "",
+      subBrand: "",
       code: "",
+      lineType: "LN",
       description: "",
-      category: "Látex / Arquitectónica",
+      category: "Linea Arquitectonica",
       unit: "Galón",
+      padSinIva: 0,
       costoLista: 0,
+      psmSinIva: 0,
       precioPublico: 0,
       isTightMargin: false,
       manualMarginPct: "",
@@ -1343,13 +1411,22 @@ export default function QuotationsPage() {
 
   const openEditCatalogModal = (prod: CatalogProduct) => {
     setEditingCatalogProduct(prod)
+    const padCon = Number(prod.costoLista) || 0
+    const padSin = Number(prod.padSinIva) || (padCon > 0 ? Number((padCon / 1.13).toFixed(2)) : 0)
+    const psmCon = Number(prod.precioPublico) || 0
+    const psmSin = Number(prod.psmSinIva) || (psmCon > 0 ? Number((psmCon / 1.13).toFixed(2)) : 0)
     setProductForm({
+      brand: prod.brand || "",
+      subBrand: prod.subBrand || "",
       code: prod.code || "",
+      lineType: prod.lineType || "LN",
       description: prod.description || "",
-      category: prod.category || "Látex / Arquitectónica",
+      category: prod.category || "Linea Arquitectonica",
       unit: prod.unit || "Galón",
-      costoLista: Number(prod.costoLista) || 0,
-      precioPublico: Number(prod.precioPublico) || 0,
+      padSinIva: padSin,
+      costoLista: padCon,
+      psmSinIva: psmSin,
+      precioPublico: psmCon,
       isTightMargin: Boolean(prod.isTightMargin),
       manualMarginPct:
         prod.manualMarginPct !== undefined && prod.manualMarginPct !== null ? String(prod.manualMarginPct) : "",
@@ -1369,13 +1446,23 @@ export default function QuotationsPage() {
     }
     setIsSavingProduct(true)
     try {
+      const padCon = Number(productForm.costoLista) || 0
+      const padSin = Number(productForm.padSinIva) || (padCon > 0 ? Number((padCon / 1.13).toFixed(2)) : 0)
+      const psmCon = Number(productForm.precioPublico) || 0
+      const psmSin = Number(productForm.psmSinIva) || (psmCon > 0 ? Number((psmCon / 1.13).toFixed(2)) : 0)
+
       const payload = {
+        brand: productForm.brand.trim(),
+        subBrand: productForm.subBrand.trim(),
         code: productForm.code.trim() || "S/C",
+        lineType: productForm.lineType.trim() || "LN",
         description: productForm.description.trim(),
         category: productForm.category || "Otros",
         unit: productForm.unit.trim() || "Unidad",
-        costoLista: Number(productForm.costoLista) || 0,
-        precioPublico: Number(productForm.precioPublico) || 0,
+        padSinIva: padSin,
+        costoLista: padCon,
+        psmSinIva: psmSin,
+        precioPublico: psmCon,
         isTightMargin: Boolean(productForm.isTightMargin),
         manualMarginPct:
           productForm.manualMarginPct.trim() !== "" ? clampMargin(Number(productForm.manualMarginPct)) : null,
@@ -1410,119 +1497,286 @@ export default function QuotationsPage() {
     }
   }
 
-  // Descargar plantilla Excel para cargar listado masivo de productos al catálogo
-  const handleDownloadCatalogTemplate = async () => {
-    const XLSX = await import("xlsx")
-    const sample = [
-      {
-        CODIGO: "PT-001",
-        DESCRIPCION: "PINTURA LÁTEX ARQUITECTÓNICA BLANCO MATE (CUBETA 5 GL)",
-        CATEGORIA: "Látex / Arquitectónica",
-        UNIDAD: "Cubeta 5 Gal",
-        "COSTO LISTA": 129.5,
-        "PRECIO PUBLICO": 185.0,
-        "MARGEN AJUSTADO": "NO",
-        "MARGEN MANUAL %": "",
-      },
-      {
-        CODIGO: "SOL-010",
-        DESCRIPCION: "THINNER ACRÍLICO ESTÁNDAR (GALÓN)",
-        CATEGORIA: "Solventes / Thinners",
-        UNIDAD: "Galón",
-        "COSTO LISTA": 14.5,
-        "PRECIO PUBLICO": 16.5,
-        "MARGEN AJUSTADO": "SI",
-        "MARGEN MANUAL %": 12,
-      },
-    ]
-    const wb = XLSX.utils.book_new()
-    const ws = XLSX.utils.json_to_sheet(sample)
-    XLSX.utils.book_append_sheet(wb, ws, "Listado Productos")
-    XLSX.writeFile(wb, "Plantilla_Catalogo_Productos_Tecnicolor.xlsx")
+  const handleClearCatalog = async () => {
+    if (catalogProducts.length === 0) return
+    if (
+      !confirm(
+        `¿Seguro que deseas vaciar los ${catalogProducts.length} productos del Listado para subir una lista limpia nueva?`
+      )
+    ) {
+      return
+    }
+    setIsSyncingCatalog(true)
+    try {
+      const removed = await clearCatalogProducts(db)
+      setCatalogPage(1)
+      toast({
+        title: "Catálogo vaciado",
+        description: `Se eliminaron ${removed} productos. Ya puedes subir tu nuevo Excel de precios.`,
+      })
+    } catch (err: any) {
+      toast({ title: "Error vaciando catálogo", description: err.message, variant: "destructive" })
+    } finally {
+      setIsSyncingCatalog(false)
+    }
   }
 
-  // Importar masivamente productos al Catálogo de Firestore desde Excel
+  // Descargar plantilla / exportar Excel con la MISMA estructura oficial de Lista de Precios
+  const handleDownloadCatalogTemplate = async () => {
+    const XLSX = await import("xlsx")
+    const rows =
+      catalogProducts.length > 0
+        ? catalogProducts.map((p) => ({
+            Marca: p.brand || "",
+            "sub Marca": p.subBrand || "",
+            CODIGOS: p.code || "",
+            "LN / PE / NUEVO": p.lineType || "LN",
+            "DESCRIPCION DEL PRODUCTO": p.description || "",
+            LINEA: p.category || "Linea Arquitectonica",
+            UNIDAD: p.unit || "Galón",
+            "PAD SIN IVA": Number(p.padSinIva ?? (p.costoLista > 0 ? (p.costoLista / 1.13).toFixed(2) : 0)),
+            "PAD CON IVA": Number(p.costoLista || 0),
+            "PSM SIN IVA": Number(p.psmSinIva ?? (p.precioPublico > 0 ? (p.precioPublico / 1.13).toFixed(2) : 0)),
+            "PSM CON IVA": Number(p.precioPublico || 0),
+          }))
+        : [
+            {
+              Marca: "Loxon",
+              "sub Marca": "Loxon Xp",
+              CODIGOS: "A24W451-1",
+              "LN / PE / NUEVO": "LN",
+              "DESCRIPCION DEL PRODUCTO": "LOXON XP MATE BASE EXTRA WHITE",
+              LINEA: "Linea Arquitectonica",
+              UNIDAD: "Galón",
+              "PAD SIN IVA": 31.54,
+              "PAD CON IVA": 35.64,
+              "PSM SIN IVA": 48.58,
+              "PSM CON IVA": 54.9,
+            },
+            {
+              Marca: "Loxon",
+              "sub Marca": "Loxon Xp",
+              CODIGOS: "A24W451-5",
+              "LN / PE / NUEVO": "LN",
+              "DESCRIPCION DEL PRODUCTO": "LOXON XP MATE BASE EXTRA WHITE",
+              LINEA: "Linea Arquitectonica",
+              UNIDAD: "Cubeta 5 Gal",
+              "PAD SIN IVA": 145.95,
+              "PAD CON IVA": 164.93,
+              "PSM SIN IVA": 225.66,
+              "PSM CON IVA": 255.0,
+            },
+          ]
+
+    const wb = XLSX.utils.book_new()
+    const ws = XLSX.utils.json_to_sheet(rows)
+    XLSX.utils.book_append_sheet(wb, ws, "Lista de Precios")
+    XLSX.writeFile(
+      wb,
+      catalogProducts.length > 0
+        ? `Lista_Precios_Catalogo_Tecnicolor_${new Date().toISOString().split("T")[0]}.xlsx`
+        : "Plantilla_Lista_Precios_Pinturas_Tecnicolor.xlsx"
+    )
+  }
+
+  // Importador nativo para el Excel oficial de Lista de Precios (.xls y .xlsx, multi-hoja)
+  // Detecta automáticamente filas de título ("LISTA DE PRECIOS NOVIEMBRE 2026"), columnas dinámicas PAD/PSM con cualquier mes/año,
+  // presentación desde el sufijo del código (-5, -1, -1/4) y actualiza precios por CODIGOS sin duplicar.
   const handleImportCatalogExcel = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
     if (!file) return
+    setIsSyncingCatalog(true)
     try {
       const XLSX = await import("xlsx")
-      const reader = new FileReader()
-      reader.onload = async (evt) => {
-        try {
-          const bstr = evt.target?.result
-          const wb = XLSX.read(bstr, { type: "binary" })
-          const ws = wb.Sheets[wb.SheetNames[0]]
-          const rows = XLSX.utils.sheet_to_json(ws)
+      const buffer = await file.arrayBuffer()
+      const wb = XLSX.read(buffer, { type: "array" })
 
-          const existingKeys = new Set(
-            catalogProducts.map((p) => (p.description || "").trim().toLowerCase())
-          )
-          const toAdd: Omit<CatalogProduct, "id" | "createdAt">[] = []
+      // Ordenar hojas: primero las hojas por Línea (para conservar su nombre como categoría), y al final "lista completa" solo para rescatar faltantes
+      const allSheets = wb.SheetNames || []
+      const individualSheets = allSheets.filter((name) => !normalizeHeaderText(name).includes("LISTA COMPLETA"))
+      const fullListSheets = allSheets.filter((name) => normalizeHeaderText(name).includes("LISTA COMPLETA"))
+      const orderedSheets = individualSheets.length > 0 ? [...individualSheets, ...fullListSheets] : allSheets
 
-          rows.forEach((row: any, idx: number) => {
-            const desc = String(
-              row["DESCRIPCION"] ||
-                row["DESCRIPCIÓN"] ||
-                row["PRODUCTO"] ||
-                row["Descripcion"] ||
-                row["Producto"] ||
-                ""
-            ).trim()
-            if (!desc || existingKeys.has(desc.toLowerCase())) return
-            existingKeys.add(desc.toLowerCase())
+      const parsedMap = new Map<string, Omit<CatalogProduct, "id" | "createdAt">>()
+      let sheetsWithData = 0
 
-            const code = String(row["CODIGO"] || row["CÓDIGO"] || row["Codigo"] || `P-${idx + 1}`).trim()
-            const category = String(row["CATEGORIA"] || row["CATEGORÍA"] || row["Categoria"] || "Otros").trim()
-            const unit = String(row["UNIDAD"] || row["Unidad"] || "Unidad").trim()
-            const costoLista = Number(row["COSTO LISTA"] || row["COSTO"] || row["Costo"] || 0) || 0
-            const precioPublico =
-              Number(row["PRECIO PUBLICO"] || row["PRECIO PÚBLICO"] || row["Publico"] || 0) || 0
-            const tightFlagRaw = String(row["MARGEN AJUSTADO"] || row["AJUSTADO"] || "").trim().toUpperCase()
-            const isTight = tightFlagRaw === "SI" || tightFlagRaw === "SÍ" || tightFlagRaw === "TRUE" || tightFlagRaw === "1"
-            const rawManual = row["MARGEN MANUAL %"] ?? row["MARGEN %"]
-            const manualMarginPct =
-              rawManual !== undefined && rawManual !== null && String(rawManual).trim() !== ""
-                ? clampMargin(Number(rawManual))
-                : null
+      for (const sheetName of orderedSheets) {
+        const ws = wb.Sheets[sheetName]
+        if (!ws) continue
+        const matrix = XLSX.utils.sheet_to_json<any[]>(ws, { header: 1, defval: "" })
+        if (!Array.isArray(matrix) || matrix.length < 2) continue
 
-            toAdd.push({
-              code,
-              description: desc,
-              category,
-              unit,
-              costoLista,
-              precioPublico,
-              isTightMargin: isTight,
-              manualMarginPct,
-            })
-          })
-
-          if (toAdd.length === 0) {
-            toast({
-              title: "Sin productos nuevos",
-              description: "No se encontraron productos nuevos (o ya existen todos en tu catálogo).",
-            })
-            return
-          }
-
-          setIsSyncingCatalog(true)
-          const count = await addCatalogProductsBatch(db, toAdd)
-          toast({
-            title: `📦 ${count} producto(s) importados al Catálogo`,
-            description: "Ya están disponibles en Firestore para cotizar con 1 clic.",
-          })
-        } catch {
-          toast({ title: "Error leyendo Excel", variant: "destructive" })
-        } finally {
-          setIsSyncingCatalog(false)
+        // Buscar la fila real de encabezados dentro de las primeras 10 filas (saltando banners como "LISTA DE PRECIOS NOVIEMBRE 2026")
+        let headerRowIdx = -1
+        let colMap = {
+          brand: -1,
+          subBrand: -1,
+          code: -1,
+          lineType: -1,
+          desc: -1,
+          category: -1,
+          unit: -1,
+          padSinIva: -1,
+          padConIva: -1,
+          psmSinIva: -1,
+          psmConIva: -1,
+          tight: -1,
+          manualMargin: -1,
         }
+
+        const maxScan = Math.min(10, matrix.length)
+        for (let r = 0; r < maxScan; r++) {
+          const row = matrix[r]
+          if (!Array.isArray(row)) continue
+          const normRow = row.map((cell) => normalizeHeaderText(cell))
+
+          const descIdx = normRow.findIndex(
+            (h) => h.includes("DESCRIPCION") || h === "PRODUCTO" || h === "NOMBRE DEL PRODUCTO"
+          )
+          const codeIdx = normRow.findIndex(
+            (h) => h.includes("CODIGO") || h === "SKU" || h === "COD"
+          )
+          const priceIdx = normRow.findIndex(
+            (h) => h.includes("PAD") || h.includes("PSM") || h.includes("COSTO") || h.includes("PRECIO")
+          )
+
+          if (descIdx >= 0 && (codeIdx >= 0 || priceIdx >= 0)) {
+            headerRowIdx = r
+            normRow.forEach((h, idx) => {
+              if (!h) return
+              if (colMap.subBrand === -1 && h.includes("SUB") && h.includes("MARCA")) colMap.subBrand = idx
+              else if (colMap.brand === -1 && h.includes("MARCA") && !h.includes("SUB")) colMap.brand = idx
+              else if (colMap.code === -1 && (h.includes("CODIGO") || h === "SKU" || h === "COD")) colMap.code = idx
+              else if (colMap.lineType === -1 && (h.includes("LN") || h.includes("PE") || h.includes("NUEVO"))) colMap.lineType = idx
+              else if (colMap.desc === -1 && (h.includes("DESCRIPCION") || h === "PRODUCTO")) colMap.desc = idx
+              else if (colMap.category === -1 && (h.includes("LINEA") || h.includes("CATEGORIA"))) colMap.category = idx
+              else if (colMap.unit === -1 && (h.includes("UNIDAD") || h.includes("PRESENTACION"))) colMap.unit = idx
+              else if (colMap.padSinIva === -1 && ((h.includes("PAD") && h.includes("SIN")) || (h.includes("COSTO") && h.includes("SIN")))) colMap.padSinIva = idx
+              else if (colMap.padConIva === -1 && ((h.includes("PAD") && h.includes("CON")) || h.includes("COSTO LISTA") || h === "COSTO")) colMap.padConIva = idx
+              else if (colMap.psmSinIva === -1 && ((h.includes("PSM") && h.includes("SIN")) || (h.includes("PUBLICO") && h.includes("SIN")))) colMap.psmSinIva = idx
+              else if (colMap.psmConIva === -1 && ((h.includes("PSM") && h.includes("CON")) || h.includes("PRECIO PUBLICO") || h === "PUBLICO")) colMap.psmConIva = idx
+              else if (colMap.tight === -1 && h.includes("AJUSTADO")) colMap.tight = idx
+              else if (colMap.manualMargin === -1 && h.includes("MARGEN")) colMap.manualMargin = idx
+            })
+            break
+          }
+        }
+
+        if (headerRowIdx === -1 || colMap.desc === -1) continue
+
+        let sheetAddedAny = false
+        let lastBrand = ""
+        let lastSubBrand = ""
+        const isFullListSheet = normalizeHeaderText(sheetName).includes("LISTA COMPLETA")
+
+        for (let r = headerRowIdx + 1; r < matrix.length; r++) {
+          const row = matrix[r]
+          if (!Array.isArray(row)) continue
+
+          const desc = String(row[colMap.desc] ?? "").trim()
+          const code = colMap.code >= 0 ? String(row[colMap.code] ?? "").trim() : ""
+          if (!desc || normalizeHeaderText(desc).includes("DESCRIPCION DEL PRODUCTO")) continue
+
+          const rawBrand = colMap.brand >= 0 ? String(row[colMap.brand] ?? "").trim() : ""
+          const rawSubBrand = colMap.subBrand >= 0 ? String(row[colMap.subBrand] ?? "").trim() : ""
+          if (rawBrand) lastBrand = rawBrand
+          if (rawSubBrand) lastSubBrand = rawSubBrand
+
+          const brand = rawBrand || (code ? lastBrand : "")
+          const subBrand = rawSubBrand || (code ? lastSubBrand : "")
+          const lineType = colMap.lineType >= 0 ? String(row[colMap.lineType] ?? "").trim() : ""
+          const rowCat = colMap.category >= 0 ? String(row[colMap.category] ?? "").trim() : ""
+
+          let padSinIva = colMap.padSinIva >= 0 ? parseExcelMoney(row[colMap.padSinIva]) : 0
+          let padConIva = colMap.padConIva >= 0 ? parseExcelMoney(row[colMap.padConIva]) : 0
+          let psmSinIva = colMap.psmSinIva >= 0 ? parseExcelMoney(row[colMap.psmSinIva]) : 0
+          let psmConIva = colMap.psmConIva >= 0 ? parseExcelMoney(row[colMap.psmConIva]) : 0
+
+          // Completar automáticamente par Sin IVA / Con IVA (13% El Salvador) si solo viene uno
+          if (padConIva === 0 && padSinIva > 0) padConIva = Number((padSinIva * 1.13).toFixed(2))
+          if (padSinIva === 0 && padConIva > 0) padSinIva = Number((padConIva / 1.13).toFixed(2))
+          if (psmConIva === 0 && psmSinIva > 0) psmConIva = Number((psmSinIva * 1.13).toFixed(2))
+          if (psmSinIva === 0 && psmConIva > 0) psmSinIva = Number((psmConIva / 1.13).toFixed(2))
+
+          // Ignorar filas separadoras sin código ni precio
+          if (!code && padConIva === 0 && psmConIva === 0) continue
+
+          const dedupeKey = code
+            ? `CODE::${code.toUpperCase()}`
+            : `DESC::${desc.toUpperCase()}`
+
+          // Si ya lo leímos desde su hoja específica (ej. "Linea Arquitectonica"), no sobreescribir desde "lista completa"
+          if (parsedMap.has(dedupeKey) && isFullListSheet) continue
+
+          const unit =
+            colMap.unit >= 0 && String(row[colMap.unit] ?? "").trim()
+              ? String(row[colMap.unit]).trim()
+              : detectUnitFromCodeAndDesc(code, desc)
+
+          const tightRaw = colMap.tight >= 0 ? normalizeHeaderText(row[colMap.tight]) : ""
+          const pubMargin = padConIva > 0 && psmConIva > 0 ? (1 - padConIva / psmConIva) * 100 : null
+          const isTightMargin =
+            tightRaw === "SI" || tightRaw === "TRUE" || tightRaw === "1"
+              ? true
+              : pubMargin !== null && pubMargin < tightMarginThresholdPct
+
+          const rawManual = colMap.manualMargin >= 0 ? row[colMap.manualMargin] : ""
+          const manualMarginPct =
+            rawManual !== undefined && rawManual !== null && String(rawManual).trim() !== ""
+              ? clampMargin(parseExcelMoney(rawManual))
+              : null
+
+          const category = rowCat || (isFullListSheet ? brand || "Lista Completa" : sheetName.trim())
+
+          parsedMap.set(dedupeKey, {
+            brand,
+            subBrand,
+            code: code || `P-${parsedMap.size + 1}`,
+            lineType,
+            description: desc,
+            category,
+            unit,
+            padSinIva,
+            costoLista: padConIva,
+            psmSinIva,
+            precioPublico: psmConIva,
+            isTightMargin,
+            manualMarginPct,
+          })
+          sheetAddedAny = true
+        }
+
+        if (sheetAddedAny) sheetsWithData++
       }
-      reader.readAsBinaryString(file)
-    } catch (err) {
-      console.error(err)
+
+      const finalProducts = Array.from(parsedMap.values())
+      if (finalProducts.length === 0) {
+        toast({
+          title: "No se detectaron productos",
+          description:
+            "Verifica que el archivo Excel contenga columnas de CODIGOS, DESCRIPCION DEL PRODUCTO y precios PAD / PSM.",
+          variant: "destructive",
+        })
+        return
+      }
+
+      const { added, updated } = await upsertCatalogProductsBatch(db, finalProducts)
+      setCatalogPage(1)
+      toast({
+        title: `📦 Lista de Precios cargada (${finalProducts.length} productos de ${sheetsWithData} hoja(s))`,
+        description: `${added} nuevos agregados • ${updated} existentes actualizados con los precios más recientes.`,
+      })
+    } catch (err: any) {
+      console.error("Error importando Excel de precios:", err)
+      toast({
+        title: "Error leyendo el Excel",
+        description: err?.message || "Asegúrate de que el archivo sea .xls o .xlsx válido.",
+        variant: "destructive",
+      })
+    } finally {
+      setIsSyncingCatalog(false)
+      e.target.value = ""
     }
-    e.target.value = ""
   }
 
   // Sincronizar productos desde Inventario Global y Proyectos al Catálogo oficial
@@ -1586,10 +1840,27 @@ export default function QuotationsPage() {
     }
   }
 
+  const availableCatalogCategories = React.useMemo(() => {
+    const set = new Set<string>()
+    catalogProducts.forEach((p) => {
+      if (p.category) set.add(p.category)
+    })
+    return Array.from(set).sort((a, b) => a.localeCompare(b))
+  }, [catalogProducts])
+
+  const availableCatalogBrands = React.useMemo(() => {
+    const set = new Set<string>()
+    catalogProducts.forEach((p) => {
+      if (p.brand) set.add(p.brand)
+    })
+    return Array.from(set).sort((a, b) => a.localeCompare(b))
+  }, [catalogProducts])
+
   const filteredCatalog = React.useMemo(() => {
     const q = catalogSearch.trim().toLowerCase()
     return catalogProducts.filter((p) => {
       if (catalogCategoryFilter !== "all" && (p.category || "Otros") !== catalogCategoryFilter) return false
+      if (catalogBrandFilter !== "all" && (p.brand || "") !== catalogBrandFilter) return false
       const pubMargin =
         p.precioPublico > 0 && p.costoLista > 0 ? (1 - p.costoLista / p.precioPublico) * 100 : null
       const isTight =
@@ -1599,10 +1870,30 @@ export default function QuotationsPage() {
       return (
         (p.description || "").toLowerCase().includes(q) ||
         (p.code || "").toLowerCase().includes(q) ||
+        (p.brand || "").toLowerCase().includes(q) ||
+        (p.subBrand || "").toLowerCase().includes(q) ||
         (p.category || "").toLowerCase().includes(q)
       )
     })
-  }, [catalogProducts, catalogSearch, catalogCategoryFilter, catalogOnlyTightFilter, tightMarginThresholdPct])
+  }, [
+    catalogProducts,
+    catalogSearch,
+    catalogCategoryFilter,
+    catalogBrandFilter,
+    catalogOnlyTightFilter,
+    tightMarginThresholdPct,
+  ])
+
+  const catalogTotalPages = Math.max(1, Math.ceil(filteredCatalog.length / CATALOG_PAGE_SIZE))
+  const safeCatalogPage = Math.min(catalogPage, catalogTotalPages)
+  const paginatedCatalog = React.useMemo(() => {
+    const start = (safeCatalogPage - 1) * CATALOG_PAGE_SIZE
+    return filteredCatalog.slice(start, start + CATALOG_PAGE_SIZE)
+  }, [filteredCatalog, safeCatalogPage])
+
+  React.useEffect(() => {
+    setCatalogPage(1)
+  }, [catalogSearch, catalogCategoryFilter, catalogBrandFilter, catalogOnlyTightFilter])
 
   const filteredHistory = React.useMemo(() => {
     const q = historySearch.trim().toLowerCase()
@@ -2736,22 +3027,24 @@ export default function QuotationsPage() {
                 </div>
                 <div className="flex items-center gap-2 flex-wrap">
                   <Button
+                    variant="default"
+                    size="sm"
+                    disabled={isSyncingCatalog}
+                    onClick={() => catalogExcelInputRef.current?.click()}
+                    className="h-8 text-xs font-bold gap-1.5"
+                    title="Sube directamente tu archivo oficial 'Lista de Precios (...).xls / .xlsx' con todas sus hojas"
+                  >
+                    {isSyncingCatalog ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
+                    {isSyncingCatalog ? "Cargando Excel..." : "Subir Lista de Precios (.xls / .xlsx)"}
+                  </Button>
+                  <Button
                     variant="outline"
                     size="sm"
                     onClick={handleDownloadCatalogTemplate}
                     className="h-8 text-xs gap-1.5"
                   >
-                    <FileDown className="h-3.5 w-3.5" /> Plantilla Excel
-                  </Button>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    disabled={isSyncingCatalog}
-                    onClick={() => catalogExcelInputRef.current?.click()}
-                    className="h-8 text-xs gap-1.5"
-                  >
-                    {isSyncingCatalog ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
-                    Importar Lista Excel
+                    <FileDown className="h-3.5 w-3.5" />
+                    {catalogProducts.length > 0 ? "Exportar Excel" : "Plantilla Excel"}
                   </Button>
                   <Button
                     variant="outline"
@@ -2763,38 +3056,66 @@ export default function QuotationsPage() {
                   >
                     <RefreshCw className="h-3.5 w-3.5" /> Traer de Inventario / OCs
                   </Button>
-                  <Button size="sm" onClick={openCreateCatalogModal} className="h-8 text-xs font-bold gap-1.5">
+                  <Button size="sm" variant="outline" onClick={openCreateCatalogModal} className="h-8 text-xs font-bold gap-1.5">
                     <Plus className="h-3.5 w-3.5" /> Nuevo Producto
                   </Button>
+                  {catalogProducts.length > 0 && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={isSyncingCatalog}
+                      onClick={handleClearCatalog}
+                      className="h-8 text-xs text-muted-foreground hover:text-destructive gap-1"
+                      title="Vaciar el catálogo para cargar una lista nueva desde cero"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" /> Vaciar
+                    </Button>
+                  )}
                 </div>
               </CardHeader>
 
               <CardContent className="p-4 space-y-4">
                 {/* Filtros del Listado */}
-                <div className="flex flex-col md:flex-row gap-3 items-stretch md:items-center justify-between">
+                <div className="flex flex-col lg:flex-row gap-2.5 items-stretch lg:items-center justify-between">
                   <div className="relative flex-1 max-w-md">
                     <Search className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
                     <Input
                       value={catalogSearch}
                       onChange={(e) => setCatalogSearch(e.target.value)}
-                      placeholder="Buscar por código, descripción o categoría..."
+                      placeholder="Buscar por código (ej. A24W451-5), marca, sub-marca o descripción..."
                       className="pl-9 h-9 text-xs"
                     />
                   </div>
                   <div className="flex items-center gap-2 flex-wrap">
                     <Select value={catalogCategoryFilter} onValueChange={setCatalogCategoryFilter}>
-                      <SelectTrigger className="h-9 text-xs w-[190px]">
-                        <SelectValue placeholder="Todas las categorías" />
+                      <SelectTrigger className="h-9 text-xs w-[185px]">
+                        <SelectValue placeholder="Todas las líneas" />
                       </SelectTrigger>
                       <SelectContent>
-                        <SelectItem value="all" className="text-xs">Todas las categorías</SelectItem>
-                        {CATEGORIAS_COMUNES.map((cat) => (
+                        <SelectItem value="all" className="text-xs">Todas las líneas ({catalogProducts.length})</SelectItem>
+                        {(availableCatalogCategories.length > 0 ? availableCatalogCategories : CATEGORIAS_COMUNES).map((cat) => (
                           <SelectItem key={cat} value={cat} className="text-xs">
                             {cat}
                           </SelectItem>
                         ))}
                       </SelectContent>
                     </Select>
+
+                    {availableCatalogBrands.length > 0 && (
+                      <Select value={catalogBrandFilter} onValueChange={setCatalogBrandFilter}>
+                        <SelectTrigger className="h-9 text-xs w-[170px]">
+                          <SelectValue placeholder="Todas las marcas" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="all" className="text-xs">Todas las marcas</SelectItem>
+                          {availableCatalogBrands.map((b) => (
+                            <SelectItem key={b} value={b} className="text-xs">
+                              {b}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    )}
 
                     <label className="flex items-center gap-2 px-3 h-9 rounded-md border bg-muted/30 text-xs cursor-pointer select-none">
                       <Switch
@@ -2807,26 +3128,29 @@ export default function QuotationsPage() {
                   </div>
                 </div>
 
-                {/* Tabla del Catálogo */}
+                {/* Tabla del Catálogo (misma estructura oficial: Marca / Sub-Marca / Códigos / LN-PE / Descripción / PAD / PSM) */}
                 <div className="rounded-lg border overflow-x-auto">
                   <Table className="text-xs">
                     <TableHeader className="bg-muted/60 text-[10px] uppercase">
                       <TableRow>
-                        <TableHead className="w-[100px]">Código</TableHead>
-                        <TableHead className="min-w-[240px]">Descripción del Producto</TableHead>
-                        <TableHead className="w-[140px]">Categoría</TableHead>
-                        <TableHead className="w-[100px] text-center">Unidad</TableHead>
-                        <TableHead className="w-[105px] text-right">Costo Lista</TableHead>
-                        <TableHead className="w-[105px] text-right">P. Público</TableHead>
-                        <TableHead className="w-[100px] text-center">Margen Púb.</TableHead>
-                        <TableHead className="w-[145px] text-center">Regla de Margen</TableHead>
-                        <TableHead className="w-[170px] text-center">Acciones</TableHead>
+                        <TableHead className="w-[140px]">Marca / Sub-Marca</TableHead>
+                        <TableHead className="w-[115px]">Código</TableHead>
+                        <TableHead className="w-[58px] text-center">LN/PE</TableHead>
+                        <TableHead className="min-w-[230px]">Descripción del Producto</TableHead>
+                        <TableHead className="w-[125px]">Línea / Pres.</TableHead>
+                        <TableHead className="w-[88px] text-right">PAD s/IVA</TableHead>
+                        <TableHead className="w-[92px] text-right font-bold text-foreground">PAD c/IVA</TableHead>
+                        <TableHead className="w-[88px] text-right">PSM s/IVA</TableHead>
+                        <TableHead className="w-[92px] text-right font-bold text-foreground">PSM c/IVA</TableHead>
+                        <TableHead className="w-[82px] text-center">Margen</TableHead>
+                        <TableHead className="w-[120px] text-center">Regla</TableHead>
+                        <TableHead className="w-[155px] text-center">Acciones</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
-                      {filteredCatalog.length === 0 ? (
+                      {paginatedCatalog.length === 0 ? (
                         <TableRow>
-                          <TableCell colSpan={9} className="py-12 text-center text-muted-foreground">
+                          <TableCell colSpan={12} className="py-12 text-center text-muted-foreground">
                             <Package className="h-10 w-10 mx-auto mb-2 opacity-30" />
                             <p className="font-semibold text-sm text-foreground">
                               {catalogProducts.length === 0
@@ -2834,44 +3158,82 @@ export default function QuotationsPage() {
                                 : "No se encontraron productos con ese filtro"}
                             </p>
                             <p className="text-xs mt-1">
-                              Agrega productos manualmente, importa tu lista desde Excel o tráelos desde Inventario / Proyectos.
+                              Haz clic en <strong>Subir Lista de Precios (.xls / .xlsx)</strong> para cargar tu Excel oficial con todas sus hojas directamente.
                             </p>
                           </TableCell>
                         </TableRow>
                       ) : (
-                        filteredCatalog.map((prod) => {
-                          const pubMargin =
-                            prod.precioPublico > 0 && prod.costoLista > 0
-                              ? (1 - prod.costoLista / prod.precioPublico) * 100
-                              : null
+                        paginatedCatalog.map((prod) => {
+                          const padCon = Number(prod.costoLista) || 0
+                          const padSin = Number(prod.padSinIva) || (padCon > 0 ? padCon / 1.13 : 0)
+                          const psmCon = Number(prod.precioPublico) || 0
+                          const psmSin = Number(prod.psmSinIva) || (psmCon > 0 ? psmCon / 1.13 : 0)
+                          const pubMargin = psmCon > 0 && padCon > 0 ? (1 - padCon / psmCon) * 100 : null
                           const isTight =
                             Boolean(prod.isTightMargin) ||
                             (pubMargin !== null && pubMargin < tightMarginThresholdPct)
 
                           return (
                             <TableRow key={prod.id} className={cn(isTight && "bg-amber-500/[0.04]")}>
-                              <TableCell className="font-mono font-bold text-primary">{prod.code || "S/C"}</TableCell>
-                              <TableCell className="font-medium">
-                                <div className="text-foreground">{prod.description}</div>
+                              <TableCell className="py-2">
+                                <div className="font-semibold text-foreground truncate max-w-[135px]" title={prod.brand || ""}>
+                                  {prod.brand || "—"}
+                                </div>
+                                {prod.subBrand && prod.subBrand !== prod.brand && (
+                                  <div className="text-[10px] text-muted-foreground truncate max-w-[135px]" title={prod.subBrand}>
+                                    {prod.subBrand}
+                                  </div>
+                                )}
+                              </TableCell>
+                              <TableCell className="py-2 font-mono font-bold text-primary whitespace-nowrap">
+                                {prod.code || "S/C"}
+                              </TableCell>
+                              <TableCell className="py-2 text-center">
+                                {prod.lineType ? (
+                                  <Badge
+                                    variant="outline"
+                                    className={cn(
+                                      "text-[9px] font-mono py-0 px-1.5",
+                                      prod.lineType.toUpperCase() === "PE"
+                                        ? "border-amber-500/40 text-amber-600 dark:text-amber-400"
+                                        : prod.lineType.toUpperCase() === "NUEVO"
+                                        ? "border-emerald-500/40 text-emerald-600 dark:text-emerald-400"
+                                        : "text-muted-foreground"
+                                    )}
+                                  >
+                                    {prod.lineType}
+                                  </Badge>
+                                ) : (
+                                  <span className="text-muted-foreground">—</span>
+                                )}
+                              </TableCell>
+                              <TableCell className="py-2 font-medium">
+                                <div className="text-foreground leading-snug">{prod.description}</div>
                                 {prod.notes && (
                                   <div className="text-[10px] text-muted-foreground truncate max-w-[280px]">
                                     {prod.notes}
                                   </div>
                                 )}
                               </TableCell>
-                              <TableCell>
-                                <Badge variant="secondary" className="text-[10px] font-normal">
+                              <TableCell className="py-2">
+                                <Badge variant="secondary" className="text-[9px] font-normal max-w-[120px] truncate block">
                                   {prod.category || "Otros"}
                                 </Badge>
+                                <span className="text-[10px] text-muted-foreground">{prod.unit}</span>
                               </TableCell>
-                              <TableCell className="text-center text-muted-foreground">{prod.unit}</TableCell>
-                              <TableCell className="text-right font-mono font-semibold">
-                                ${(Number(prod.costoLista) || 0).toFixed(2)}
+                              <TableCell className="py-2 text-right font-mono text-muted-foreground">
+                                ${padSin.toFixed(2)}
                               </TableCell>
-                              <TableCell className="text-right font-mono font-semibold">
-                                ${(Number(prod.precioPublico) || 0).toFixed(2)}
+                              <TableCell className="py-2 text-right font-mono font-bold text-foreground">
+                                ${padCon.toFixed(2)}
                               </TableCell>
-                              <TableCell className="text-center font-mono">
+                              <TableCell className="py-2 text-right font-mono text-muted-foreground">
+                                ${psmSin.toFixed(2)}
+                              </TableCell>
+                              <TableCell className="py-2 text-right font-mono font-bold text-foreground">
+                                ${psmCon.toFixed(2)}
+                              </TableCell>
+                              <TableCell className="py-2 text-center font-mono">
                                 {pubMargin !== null ? (
                                   <Badge
                                     variant="outline"
@@ -2890,32 +3252,32 @@ export default function QuotationsPage() {
                                   <span className="text-muted-foreground">—</span>
                                 )}
                               </TableCell>
-                              <TableCell className="text-center">
+                              <TableCell className="py-2 text-center">
                                 {isTight ? (
                                   <Badge
                                     variant="outline"
-                                    className="text-[10px] border-amber-500/50 bg-amber-500/10 text-amber-700 dark:text-amber-300 gap-1"
+                                    className="text-[9px] border-amber-500/50 bg-amber-500/10 text-amber-700 dark:text-amber-300 gap-1"
                                   >
                                     <ShieldAlert className="h-3 w-3" />
                                     Ajustado
                                     {prod.manualMarginPct ? ` (${prod.manualMarginPct}%)` : ""}
                                   </Badge>
                                 ) : prod.manualMarginPct ? (
-                                  <Badge variant="outline" className="text-[10px] font-mono">
+                                  <Badge variant="outline" className="text-[9px] font-mono">
                                     Manual {prod.manualMarginPct}%
                                   </Badge>
                                 ) : (
-                                  <Badge variant="secondary" className="text-[10px]">
-                                    Regla Automática
+                                  <Badge variant="secondary" className="text-[9px]">
+                                    Auto
                                   </Badge>
                                 )}
                               </TableCell>
-                              <TableCell className="text-center">
+                              <TableCell className="py-2 text-center">
                                 <div className="flex items-center justify-center gap-1">
                                   <Button
                                     size="sm"
                                     variant="default"
-                                    className="h-7 text-[11px] font-bold gap-1 px-2.5"
+                                    className="h-7 text-[10px] font-bold gap-1 px-2"
                                     onClick={() => {
                                       addCatalogProductToQuote(prod)
                                       setActiveTab("builder")
@@ -2950,6 +3312,43 @@ export default function QuotationsPage() {
                     </TableBody>
                   </Table>
                 </div>
+
+                {/* Paginación instantánea (mantiene la interfaz rapidísima incluso con +2,000 productos) */}
+                {filteredCatalog.length > CATALOG_PAGE_SIZE && (
+                  <div className="flex items-center justify-between text-xs text-muted-foreground pt-1">
+                    <span>
+                      Mostrando{" "}
+                      <strong className="text-foreground font-mono">
+                        {(safeCatalogPage - 1) * CATALOG_PAGE_SIZE + 1}–
+                        {Math.min(safeCatalogPage * CATALOG_PAGE_SIZE, filteredCatalog.length)}
+                      </strong>{" "}
+                      de <strong className="text-foreground font-mono">{filteredCatalog.length}</strong> productos
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="h-7 text-xs"
+                        disabled={safeCatalogPage <= 1}
+                        onClick={() => setCatalogPage((p) => Math.max(1, p - 1))}
+                      >
+                        Anterior
+                      </Button>
+                      <span className="font-mono text-xs">
+                        Pág. {safeCatalogPage} / {catalogTotalPages}
+                      </span>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="h-7 text-xs"
+                        disabled={safeCatalogPage >= catalogTotalPages}
+                        onClick={() => setCatalogPage((p) => Math.min(catalogTotalPages, p + 1))}
+                      >
+                        Siguiente
+                      </Button>
+                    </div>
+                  </div>
+                )}
               </CardContent>
             </Card>
           </TabsContent>
@@ -3109,47 +3508,62 @@ export default function QuotationsPage() {
             <div className="space-y-4 py-2">
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div className="space-y-1">
-                  <Label className="text-xs">Código</Label>
+                  <Label className="text-xs">Marca</Label>
                   <Input
-                    value={productForm.code}
-                    onChange={(e) => setProductForm({ ...productForm, code: e.target.value })}
-                    placeholder="Ej. PT-001"
-                    className="h-9 text-xs font-mono"
+                    value={productForm.brand}
+                    onChange={(e) => setProductForm({ ...productForm, brand: e.target.value })}
+                    placeholder="Ej. Loxon"
+                    className="h-9 text-xs"
                   />
                 </div>
-                <div className="space-y-1 sm:col-span-2">
-                  <Label className="text-xs">Categoría</Label>
+                <div className="space-y-1">
+                  <Label className="text-xs">Sub-Marca</Label>
+                  <Input
+                    value={productForm.subBrand}
+                    onChange={(e) => setProductForm({ ...productForm, subBrand: e.target.value })}
+                    placeholder="Ej. Loxon Xp"
+                    className="h-9 text-xs"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-xs">LN / PE / NUEVO</Label>
                   <Select
-                    value={productForm.category}
-                    onValueChange={(v) => setProductForm({ ...productForm, category: v })}
+                    value={productForm.lineType || "LN"}
+                    onValueChange={(v) => setProductForm({ ...productForm, lineType: v })}
                   >
-                    <SelectTrigger className="h-9 text-xs">
+                    <SelectTrigger className="h-9 text-xs font-mono">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      {CATEGORIAS_COMUNES.map((c) => (
-                        <SelectItem key={c} value={c} className="text-xs">
-                          {c}
-                        </SelectItem>
-                      ))}
+                      <SelectItem value="LN" className="text-xs font-mono">LN (Línea Normal)</SelectItem>
+                      <SelectItem value="PE" className="text-xs font-mono">PE (Pedido Especial)</SelectItem>
+                      <SelectItem value="NUEVO" className="text-xs font-mono">NUEVO</SelectItem>
                     </SelectContent>
                   </Select>
                 </div>
               </div>
 
-              <div className="space-y-1">
-                <Label className="text-xs">Descripción Técnica del Producto *</Label>
-                <Input
-                  value={productForm.description}
-                  onChange={(e) => setProductForm({ ...productForm, description: e.target.value })}
-                  placeholder="Ej. PINTURA LÁTEX ARQUITECTÓNICA BLANCO MATE (CUBETA 5 GL)"
-                  className="h-9 text-xs"
-                />
-              </div>
-
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div className="space-y-1">
-                  <Label className="text-xs">Unidad de Medida</Label>
+                  <Label className="text-xs">Código (CODIGOS)</Label>
+                  <Input
+                    value={productForm.code}
+                    onChange={(e) => setProductForm({ ...productForm, code: e.target.value })}
+                    placeholder="Ej. A24W451-5"
+                    className="h-9 text-xs font-mono"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-xs">Línea (Hoja)</Label>
+                  <Input
+                    value={productForm.category}
+                    onChange={(e) => setProductForm({ ...productForm, category: e.target.value })}
+                    placeholder="Linea Arquitectonica"
+                    className="h-9 text-xs"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-xs">Presentación / Unidad</Label>
                   <Select value={productForm.unit} onValueChange={(v) => setProductForm({ ...productForm, unit: v })}>
                     <SelectTrigger className="h-9 text-xs">
                       <SelectValue />
@@ -3163,26 +3577,89 @@ export default function QuotationsPage() {
                     </SelectContent>
                   </Select>
                 </div>
+              </div>
+
+              <div className="space-y-1">
+                <Label className="text-xs">Descripción del Producto *</Label>
+                <Input
+                  value={productForm.description}
+                  onChange={(e) => setProductForm({ ...productForm, description: e.target.value })}
+                  placeholder="Ej. LOXON XP MATE BASE EXTRA WHITE"
+                  className="h-9 text-xs"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                 <div className="space-y-1">
-                  <Label className="text-xs">Costo Lista c/IVA ($)</Label>
+                  <Label className="text-[11px]">PAD sin IVA ($)</Label>
                   <Input
                     type="number"
                     step="0.01"
-                    value={productForm.costoLista || ""}
-                    onChange={(e) => setProductForm({ ...productForm, costoLista: Number(e.target.value) })}
+                    value={productForm.padSinIva || ""}
+                    onChange={(e) => {
+                      const sin = Number(e.target.value)
+                      setProductForm({
+                        ...productForm,
+                        padSinIva: sin,
+                        costoLista: Number((sin * 1.13).toFixed(2)),
+                      })
+                    }}
                     placeholder="0.00"
                     className="h-9 text-xs font-mono"
                   />
                 </div>
                 <div className="space-y-1">
-                  <Label className="text-xs">Precio Público ($)</Label>
+                  <Label className="text-[11px] font-bold">PAD con IVA ($)</Label>
+                  <Input
+                    type="number"
+                    step="0.01"
+                    value={productForm.costoLista || ""}
+                    onChange={(e) => {
+                      const con = Number(e.target.value)
+                      setProductForm({
+                        ...productForm,
+                        costoLista: con,
+                        padSinIva: Number((con / 1.13).toFixed(2)),
+                      })
+                    }}
+                    placeholder="0.00"
+                    className="h-9 text-xs font-mono font-bold"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-[11px]">PSM sin IVA ($)</Label>
+                  <Input
+                    type="number"
+                    step="0.01"
+                    value={productForm.psmSinIva || ""}
+                    onChange={(e) => {
+                      const sin = Number(e.target.value)
+                      setProductForm({
+                        ...productForm,
+                        psmSinIva: sin,
+                        precioPublico: Number((sin * 1.13).toFixed(2)),
+                      })
+                    }}
+                    placeholder="0.00"
+                    className="h-9 text-xs font-mono"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-[11px] font-bold">PSM con IVA ($)</Label>
                   <Input
                     type="number"
                     step="0.01"
                     value={productForm.precioPublico || ""}
-                    onChange={(e) => setProductForm({ ...productForm, precioPublico: Number(e.target.value) })}
+                    onChange={(e) => {
+                      const con = Number(e.target.value)
+                      setProductForm({
+                        ...productForm,
+                        precioPublico: con,
+                        psmSinIva: Number((con / 1.13).toFixed(2)),
+                      })
+                    }}
                     placeholder="0.00"
-                    className="h-9 text-xs font-mono"
+                    className="h-9 text-xs font-mono font-bold"
                   />
                 </div>
               </div>
