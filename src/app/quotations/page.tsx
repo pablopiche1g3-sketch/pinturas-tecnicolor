@@ -57,6 +57,8 @@ import {
   AlertTriangle,
   Wand2,
   SlidersHorizontal,
+  ChevronDown,
+  ChevronUp,
 } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { useToast } from "@/hooks/use-toast"
@@ -290,37 +292,12 @@ export default function QuotationsPage() {
   const excelFileInputRef = React.useRef<HTMLInputElement>(null)
   const catalogExcelInputRef = React.useRef<HTMLInputElement>(null)
 
-  // Líneas de la cotización activa
-  const [items, setItems] = React.useState<QuotationItem[]>([
-    {
-      id: "item-1",
-      code: "Renglón 1",
-      description: "PINTURA LÁTEX ARQUITECTÓNICA BLANCO MATE (CUBETA 5 GL)",
-      unit: "Cubeta 5 Gal",
-      costoLista: 129.5,
-      precioPublico: 185.0,
-      isSpecialQuote: false,
-      divisor: 0.79,
-      pricingMode: "auto",
-      manualMarginPct: 21,
-      isTightMarginOverride: false,
-      quantity: 10,
-    },
-    {
-      id: "item-2",
-      code: "Renglón 2",
-      description: "PINTURA EPÓXICA ALTO RENDIMIENTO GRIS PERLA (KIT 2 GL)",
-      unit: "Kit",
-      costoLista: 129.5,
-      precioPublico: 185.0,
-      isSpecialQuote: true,
-      divisor: 0.85,
-      pricingMode: "auto",
-      manualMarginPct: 15,
-      isTightMarginOverride: false,
-      quantity: 25,
-    },
-  ])
+  // Controles de interfaz simples (ocultar secciones avanzadas para no saturar a usuarios nuevos)
+  const [showCommercialConditions, setShowCommercialConditions] = React.useState(false)
+  const [showMarginRulesPanel, setShowMarginRulesPanel] = React.useState(false)
+
+  // Líneas de la cotización activa (inicia siempre limpia, sin datos falsos)
+  const [items, setItems] = React.useState<QuotationItem[]>([])
 
   const customers = React.useMemo(() => entities.filter((e) => e.type === "customer"), [entities])
 
@@ -774,14 +751,6 @@ export default function QuotationsPage() {
   }
 
   const removeItem = (id: string) => {
-    if (items.length <= 1) {
-      toast({
-        title: "No se puede eliminar",
-        description: "La cotización debe contener al menos un producto.",
-        variant: "destructive",
-      })
-      return
-    }
     setItems((prev) => prev.filter((it) => it.id !== id))
   }
 
@@ -865,31 +834,17 @@ export default function QuotationsPage() {
   }
 
   const resetQuote = () => {
-    if (confirm("¿Desea iniciar una nueva cotización en blanco?")) {
-      setInstitution("")
-      setContactName("")
-      setReferenceProcess("")
-      setQuoteStatus("Borrador")
-      setQuoteNumber(`COT-${new Date().getFullYear()}-${String(Math.floor(Math.random() * 900) + 100)}`)
-      setQuoteDate(new Date().toISOString().split("T")[0])
-      setItems([
-        {
-          id: `item-${Date.now()}`,
-          code: "Renglón 1",
-          description: "",
-          unit: "Galón",
-          costoLista: 0,
-          precioPublico: 0,
-          isSpecialQuote: false,
-          divisor: marginToDivisor(autoNormalMarginPct),
-          pricingMode: "auto",
-          manualMarginPct: autoNormalMarginPct,
-          isTightMarginOverride: false,
-          quantity: 1,
-        },
-      ])
-      toast({ title: "Nueva Cotización Lista" })
+    if (items.length > 0 || institution.trim()) {
+      if (!confirm("¿Desea limpiar esta cotización y empezar una nueva en blanco?")) return
     }
+    setInstitution("")
+    setContactName("")
+    setReferenceProcess("")
+    setQuoteStatus("Borrador")
+    setQuoteNumber(`COT-${new Date().getFullYear()}-${String(Math.floor(Math.random() * 900) + 100)}`)
+    setQuoteDate(new Date().toISOString().split("T")[0])
+    setItems([])
+    toast({ title: "Cotización en blanco lista" })
   }
 
   // Guardar cotización en historial
@@ -1941,16 +1896,16 @@ export default function QuotationsPage() {
           onChange={handleImportCatalogExcel}
         />
 
-        {/* ENCABEZADO PRINCIPAL COHERENTE CON EL RESTO DEL SISTEMA */}
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-border pb-5 print:hidden">
-          <div className="flex items-start gap-3">
-            <div className="p-2.5 rounded-xl bg-primary/10 text-primary border border-primary/20 shrink-0">
-              <Calculator className="h-6 w-6" />
+        {/* ENCABEZADO PRINCIPAL SIMPLE Y CLARO */}
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-border pb-4 print:hidden">
+          <div className="flex items-center gap-3">
+            <div className="p-2 rounded-xl bg-primary/10 text-primary border border-primary/20 shrink-0">
+              <Calculator className="h-5 w-5" />
             </div>
             <div>
               <div className="flex items-center gap-2 flex-wrap">
-                <h2 className="text-2xl font-bold font-headline tracking-tight text-foreground">
-                  Cotizaciones Institucionales
+                <h2 className="text-xl font-bold font-headline tracking-tight text-foreground">
+                  Cotizaciones
                 </h2>
                 <Badge variant="outline" className="font-mono text-xs bg-primary/5 text-primary border-primary/25">
                   {quoteNumber}
@@ -1968,79 +1923,93 @@ export default function QuotationsPage() {
                   {quoteStatus}
                 </Badge>
               </div>
-              <p className="text-xs text-muted-foreground mt-1">
-                Catálogo de productos, reglas inteligentes de margen (automático, manual y protección de margen ajustado) y exportación PDF formal.
+              <p className="text-xs text-muted-foreground mt-0.5">
+                1. Escribe el cliente · 2. Agrega productos de tu catálogo · 3. Descarga tu PDF formal.
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={isImportingAI}
-              onClick={() => aiFileInputRef.current?.click()}
-              className="gap-1.5 text-xs font-semibold border-primary/30 text-primary hover:bg-primary/10"
-              title="Subir solicitud de cotización o pliego en Word (.docx/.doc) o PDF"
-            >
-              {isImportingAI ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
-              Importar Word / PDF (IA)
-            </Button>
-
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setIsCompanyProfileOpen(true)}
-              className="gap-1.5 text-xs"
-              title="Configurar NIT, NRC, dirección y firma que aparecen en el PDF"
-            >
-              <Settings2 className="h-3.5 w-3.5" /> Datos PDF
-            </Button>
-
-            <Button variant="outline" size="sm" onClick={resetQuote} className="gap-1.5 text-xs">
+            <Button variant="outline" size="sm" onClick={resetQuote} className="h-8 gap-1.5 text-xs">
               <RotateCcw className="h-3.5 w-3.5" /> Nueva
             </Button>
 
-            <Button variant="outline" size="sm" onClick={() => saveQuote(false)} className="gap-1.5 text-xs font-semibold">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => saveQuote(false)}
+              disabled={items.length === 0}
+              className="h-8 gap-1.5 text-xs font-semibold"
+            >
               <Save className="h-3.5 w-3.5 text-primary" /> Guardar
             </Button>
 
-            <Button variant="outline" size="sm" onClick={handleExportExcel} className="gap-1.5 text-xs">
-              <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" /> Excel
-            </Button>
-
-            <Button size="sm" onClick={() => handleDownloadPDF()} className="gap-1.5 text-xs font-bold">
-              <FileDown className="h-3.5 w-3.5" /> Descargar PDF Formal
-            </Button>
-
-            <Button variant="outline" size="sm" onClick={() => window.print()} className="gap-1.5 text-xs">
-              <Printer className="h-3.5 w-3.5" /> Imprimir
+            <Button
+              size="sm"
+              onClick={() => handleDownloadPDF()}
+              disabled={items.length === 0}
+              className="h-8 gap-1.5 text-xs font-bold"
+            >
+              <FileDown className="h-3.5 w-3.5" /> Descargar PDF
             </Button>
 
             <Button
               size="sm"
               variant="secondary"
-              disabled={isConvertingToProject}
+              disabled={isConvertingToProject || items.length === 0}
               onClick={handleConvertToProject}
-              className="gap-1.5 text-xs font-bold border border-emerald-500/30 bg-emerald-600/15 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-600/25"
-              title="Crear Proyecto Institucional con los productos y precios finales de esta cotización"
+              className="h-8 gap-1.5 text-xs font-bold border border-emerald-500/30 bg-emerald-600/15 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-600/25"
+              title="Convertir esta cotización en un Proyecto Institucional"
             >
               {isConvertingToProject ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
               ) : (
                 <Briefcase className="h-3.5 w-3.5" />
               )}
-              Convertir a Proyecto
+              Pasar a Proyecto
             </Button>
+
+            {/* Herramientas secundarias compactas */}
+            <div className="flex items-center gap-1 pl-1 border-l border-border">
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={handleExportExcel}
+                disabled={items.length === 0}
+                className="h-8 px-2 text-xs gap-1 text-muted-foreground hover:text-foreground"
+                title="Exportar oferta y análisis interno a Excel"
+              >
+                <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" /> Excel
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => window.print()}
+                disabled={items.length === 0}
+                className="h-8 px-2 text-xs gap-1 text-muted-foreground hover:text-foreground"
+                title="Imprimir cotización"
+              >
+                <Printer className="h-3.5 w-3.5" />
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => setIsCompanyProfileOpen(true)}
+                className="h-8 px-2 text-xs gap-1 text-muted-foreground hover:text-foreground"
+                title="Configurar membrete de empresa (NIT, NRC, dirección, firma) para el PDF"
+              >
+                <Settings2 className="h-3.5 w-3.5" /> Membrete PDF
+              </Button>
+            </div>
           </div>
         </div>
 
-        {/* NAVEGACIÓN PRINCIPAL EN PESTAÑAS (IGUAL QUE EL RESTO DEL SISTEMA) */}
-        <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as any)} className="space-y-5">
-          <TabsList className="grid w-full max-w-2xl grid-cols-3 print:hidden">
+        {/* NAVEGACIÓN PRINCIPAL EN PESTAÑAS */}
+        <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as any)} className="space-y-4">
+          <TabsList className="grid w-full max-w-xl grid-cols-3 print:hidden">
             <TabsTrigger value="builder" className="gap-2 text-xs font-semibold">
               <Calculator className="h-4 w-4" />
-              Cotizador ({items.length})
+              Cotizador {items.length > 0 ? `(${items.length})` : ""}
             </TabsTrigger>
             <TabsTrigger value="catalog" className="gap-2 text-xs font-semibold">
               <Package className="h-4 w-4" />
@@ -2053,9 +2022,9 @@ export default function QuotationsPage() {
           </TabsList>
 
           {/* ================================================================= */}
-          {/* PESTAÑA 1: COTIZADOR ACTIVO                                       */}
+          {/* PESTAÑA 1: COTIZADOR GUIADO EN 3 PASOS                            */}
           {/* ================================================================= */}
-          <TabsContent value="builder" className="space-y-5 mt-0">
+          <TabsContent value="builder" className="space-y-4 mt-0">
             {/* ENCABEZADO SOLO PARA IMPRESIÓN */}
             <div className="hidden print:block mb-6 border-b-2 border-slate-900 pb-4 text-slate-900">
               <div className="flex justify-between items-start">
@@ -2078,115 +2047,19 @@ export default function QuotationsPage() {
               </div>
             </div>
 
-            {/* KPIs SUPERIORES (MISMO ESTILO QUE GESTIÓN INSTITUCIONAL) */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 print:hidden">
-              <Card className="border-l-4 border-l-primary shadow-sm">
-                <CardHeader className="p-4 pb-1">
-                  <CardDescription className="text-[11px] uppercase font-bold flex items-center justify-between">
-                    <span>Total Oferta (IVA 13% Inc.)</span>
-                    <DollarSign className="h-4 w-4 text-primary" />
-                  </CardDescription>
-                </CardHeader>
-                <CardContent className="p-4 pt-1">
-                  <div className="text-2xl font-black font-mono text-foreground">
-                    ${totals.totalCotizado.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                  </div>
-                  <p className="text-[11px] text-muted-foreground mt-1">
-                    {applyRetention1Pct
-                      ? `Líquido (-1% Ret.): $${totals.liquidoRecibir.toFixed(2)}`
-                      : `Base: $${totals.subtotalSinIva.toFixed(2)} + IVA: $${totals.iva13.toFixed(2)}`}
-                  </p>
-                </CardContent>
-              </Card>
-
-              <Card className="border-l-4 border-l-blue-500 shadow-sm">
-                <CardHeader className="p-4 pb-1">
-                  <CardDescription className="text-[11px] uppercase font-bold flex items-center justify-between">
-                    <span>Costo Proyectado</span>
-                    <TrendingUp className="h-4 w-4 text-blue-500" />
-                  </CardDescription>
-                </CardHeader>
-                <CardContent className="p-4 pt-1">
-                  <div className="text-2xl font-black font-mono text-foreground">
-                    ${totals.costoTotal.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                  </div>
-                  <p className="text-[11px] text-muted-foreground mt-1">
-                    Costo directo ({totals.tightItemsCount} exento(s) por margen ajustado)
-                  </p>
-                </CardContent>
-              </Card>
-
-              <Card className="border-l-4 border-l-emerald-500 shadow-sm">
-                <CardHeader className="p-4 pb-1">
-                  <CardDescription className="text-[11px] uppercase font-bold flex items-center justify-between">
-                    <span>Utilidad Bruta</span>
-                    <Sparkles className="h-4 w-4 text-emerald-500" />
-                  </CardDescription>
-                </CardHeader>
-                <CardContent className="p-4 pt-1">
-                  <div className="text-2xl font-black font-mono text-emerald-600 dark:text-emerald-400">
-                    +${totals.utilidadBruta.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                  </div>
-                  <p className="text-[11px] text-muted-foreground mt-1">
-                    Ganancia bruta estimada en la oferta
-                  </p>
-                </CardContent>
-              </Card>
-
-              <Card
-                className={cn(
-                  "border-l-4 shadow-sm",
-                  totals.margenRealPct >= 20
-                    ? "border-l-emerald-500"
-                    : totals.margenRealPct >= 14
-                    ? "border-l-amber-500"
-                    : "border-l-rose-500"
-                )}
-              >
-                <CardHeader className="p-4 pb-1">
-                  <CardDescription className="text-[11px] uppercase font-bold flex items-center justify-between">
-                    <span>Margen Real Ponderado</span>
-                    <Percent className="h-4 w-4 text-primary" />
-                  </CardDescription>
-                </CardHeader>
-                <CardContent className="p-4 pt-1">
-                  <div className="flex items-baseline gap-2">
-                    <span
-                      className={cn(
-                        "text-2xl font-black font-mono",
-                        totals.margenRealPct >= 18
-                          ? "text-emerald-600 dark:text-emerald-400"
-                          : totals.margenRealPct >= 12
-                          ? "text-amber-600 dark:text-amber-400"
-                          : "text-rose-600 dark:text-rose-400"
-                      )}
-                    >
-                      {totals.margenRealPct.toFixed(1)}%
-                    </span>
-                    <Badge variant="secondary" className="text-[10px]">
-                      {totals.manualItemsCount} manual(es)
-                    </Badge>
-                  </div>
-                  <p className="text-[11px] text-muted-foreground mt-1">
-                    Rentabilidad neta sobre el total cotizado
-                  </p>
-                </CardContent>
-              </Card>
-            </div>
-
-            {/* DATOS DEL CLIENTE / INSTITUCIÓN */}
+            {/* PASO 1: DATOS DEL CLIENTE (COMPACTO Y LIMPIO) */}
             <Card className="shadow-sm print:shadow-none print:border-slate-300">
-              <CardHeader className="p-4 pb-3 border-b flex flex-col sm:flex-row sm:items-center justify-between gap-2 print:hidden">
-                <div>
-                  <CardTitle className="text-sm font-bold flex items-center gap-2">
-                    <Building2 className="h-4 w-4 text-primary" />
-                    Datos del Cliente / Institución y Condiciones Comerciales
-                  </CardTitle>
-                </div>
+              <CardHeader className="px-4 py-3 border-b flex flex-col sm:flex-row sm:items-center justify-between gap-2 print:hidden">
+                <CardTitle className="text-sm font-bold flex items-center gap-2">
+                  <span className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-primary text-primary-foreground text-[11px] font-black">
+                    1
+                  </span>
+                  Datos del Cliente
+                </CardTitle>
                 <div className="flex items-center gap-2 flex-wrap">
                   {customers.length > 0 && (
                     <Select onValueChange={(val) => setInstitution(val)}>
-                      <SelectTrigger className="h-8 text-xs w-[220px]">
+                      <SelectTrigger className="h-7 text-xs w-[210px]">
                         <SelectValue placeholder="Elegir cliente guardado..." />
                       </SelectTrigger>
                       <SelectContent>
@@ -2199,7 +2072,7 @@ export default function QuotationsPage() {
                     </Select>
                   )}
                   <Select value={quoteStatus} onValueChange={(v: any) => setQuoteStatus(v)}>
-                    <SelectTrigger className="h-8 text-xs w-[135px]">
+                    <SelectTrigger className="h-7 text-xs w-[125px]">
                       <SelectValue placeholder="Estado" />
                     </SelectTrigger>
                     <SelectContent>
@@ -2209,306 +2082,181 @@ export default function QuotationsPage() {
                       <SelectItem value="Rechazada" className="text-xs">Rechazada</SelectItem>
                     </SelectContent>
                   </Select>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setShowCommercialConditions((prev) => !prev)}
+                    className="h-7 text-xs gap-1 text-muted-foreground hover:text-foreground"
+                  >
+                    {showCommercialConditions ? (
+                      <>
+                        <ChevronUp className="h-3.5 w-3.5" /> Ocultar condiciones
+                      </>
+                    ) : (
+                      <>
+                        <ChevronDown className="h-3.5 w-3.5" /> Condiciones ({validityDays})
+                      </>
+                    )}
+                  </Button>
                 </div>
               </CardHeader>
-              <CardContent className="p-4 grid grid-cols-1 md:grid-cols-4 gap-3.5 print:p-3 print:grid-cols-3">
-                <div className="space-y-1 md:col-span-2">
-                  <Label className="text-[11px] font-semibold text-muted-foreground flex items-center gap-1.5">
-                    <Building2 className="h-3 w-3 print:hidden" /> Institución / Cliente
-                  </Label>
-                  <Input
-                    value={institution}
-                    onChange={(e) => setInstitution(e.target.value)}
-                    placeholder="Ej. Ministerio de Salud / Hospital Nacional / Alcaldía"
-                    className="h-8 text-xs font-medium print:border-none print:p-0"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <Label className="text-[11px] font-semibold text-muted-foreground flex items-center gap-1.5">
-                    <User className="h-3 w-3 print:hidden" /> Atención / Contacto (UACI)
-                  </Label>
-                  <Input
-                    value={contactName}
-                    onChange={(e) => setContactName(e.target.value)}
-                    placeholder="Ej. Lic. Roberto Morales"
-                    className="h-8 text-xs print:border-none print:p-0"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <Label className="text-[11px] font-semibold text-muted-foreground flex items-center gap-1.5">
-                    <FileText className="h-3 w-3 print:hidden" /> N° Proceso / Libre Gestión
-                  </Label>
-                  <Input
-                    value={referenceProcess}
-                    onChange={(e) => setReferenceProcess(e.target.value)}
-                    placeholder="Ej. LG-015/2026"
-                    className="h-8 text-xs font-mono print:border-none print:p-0"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <Label className="text-[11px] font-semibold text-muted-foreground flex items-center gap-1.5">
-                    <Calendar className="h-3 w-3 print:hidden" /> Fecha / Validez
-                  </Label>
-                  <div className="flex gap-1.5">
+              <CardContent className="p-4 space-y-3 print:p-3">
+                <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+                  <div className="space-y-1 md:col-span-2">
+                    <Label className="text-xs font-semibold text-foreground">Institución o Cliente</Label>
                     <Input
-                      type="date"
-                      value={quoteDate}
-                      onChange={(e) => setQuoteDate(e.target.value)}
-                      className="h-8 text-xs w-[125px] print:hidden"
+                      value={institution}
+                      onChange={(e) => setInstitution(e.target.value)}
+                      placeholder="Escribe el nombre del cliente o institución..."
+                      className="h-9 text-xs font-medium print:border-none print:p-0"
                     />
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-xs font-semibold text-muted-foreground">Contacto / Atención</Label>
                     <Input
-                      value={validityDays}
-                      onChange={(e) => setValidityDays(e.target.value)}
-                      placeholder="30 días"
-                      className="h-8 text-xs flex-1 print:border-none print:p-0"
+                      value={contactName}
+                      onChange={(e) => setContactName(e.target.value)}
+                      placeholder="Nombre de quien recibe (opcional)"
+                      className="h-9 text-xs print:border-none print:p-0"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-xs font-semibold text-muted-foreground">Referencia / Proceso</Label>
+                    <Input
+                      value={referenceProcess}
+                      onChange={(e) => setReferenceProcess(e.target.value)}
+                      placeholder="Ej. LG-015/2026 (opcional)"
+                      className="h-9 text-xs font-mono print:border-none print:p-0"
                     />
                   </div>
                 </div>
-                <div className="space-y-1">
-                  <Label className="text-[11px] font-semibold text-muted-foreground flex items-center gap-1.5">
-                    <Clock className="h-3 w-3 print:hidden" /> Tiempo de Entrega
-                  </Label>
-                  <Input
-                    value={deliveryTime}
-                    onChange={(e) => setDeliveryTime(e.target.value)}
-                    placeholder="Ej. 5 días hábiles"
-                    className="h-8 text-xs print:border-none print:p-0"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <Label className="text-[11px] font-semibold text-muted-foreground flex items-center gap-1.5">
-                    <DollarSign className="h-3 w-3 print:hidden" /> Condiciones de Pago
-                  </Label>
-                  <Input
-                    value={paymentTerms}
-                    onChange={(e) => setPaymentTerms(e.target.value)}
-                    placeholder="Ej. Crédito 30 días / Quedan"
-                    className="h-8 text-xs print:border-none print:p-0"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <Label className="text-[11px] font-semibold text-muted-foreground flex items-center gap-1.5">
-                    <MapPin className="h-3 w-3 print:hidden" /> Observaciones / Garantía
-                  </Label>
-                  <Input
-                    value={notes}
-                    onChange={(e) => setNotes(e.target.value)}
-                    placeholder="Notas comerciales para el PDF..."
-                    className="h-8 text-xs print:border-none print:p-0"
-                  />
-                </div>
+
+                {/* Condiciones comerciales colapsables para no saturar la pantalla */}
+                {showCommercialConditions && (
+                  <div className="grid grid-cols-1 md:grid-cols-4 gap-3 pt-3 border-t border-border/60">
+                    <div className="space-y-1">
+                      <Label className="text-[11px] text-muted-foreground">Fecha y Validez</Label>
+                      <div className="flex gap-1.5">
+                        <Input
+                          type="date"
+                          value={quoteDate}
+                          onChange={(e) => setQuoteDate(e.target.value)}
+                          className="h-8 text-xs w-[125px] print:hidden"
+                        />
+                        <Input
+                          value={validityDays}
+                          onChange={(e) => setValidityDays(e.target.value)}
+                          placeholder="30 días"
+                          className="h-8 text-xs flex-1"
+                        />
+                      </div>
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-[11px] text-muted-foreground">Tiempo de Entrega</Label>
+                      <Input
+                        value={deliveryTime}
+                        onChange={(e) => setDeliveryTime(e.target.value)}
+                        className="h-8 text-xs"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-[11px] text-muted-foreground">Condiciones de Pago</Label>
+                      <Input
+                        value={paymentTerms}
+                        onChange={(e) => setPaymentTerms(e.target.value)}
+                        className="h-8 text-xs"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-[11px] text-muted-foreground">Observaciones / Garantía (PDF)</Label>
+                      <Input
+                        value={notes}
+                        onChange={(e) => setNotes(e.target.value)}
+                        className="h-8 text-xs"
+                      />
+                    </div>
+                  </div>
+                )}
               </CardContent>
             </Card>
 
-            {/* PANEL DE REGLAS DE MARGEN Y PROTECCIÓN DE MARGEN AJUSTADO */}
-            <Card className="shadow-sm border-primary/20 bg-primary/[0.02] print:hidden">
-              <CardContent className="p-4 space-y-3">
-                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-                  <div className="flex items-center gap-2">
-                    <SlidersHorizontal className="h-4 w-4 text-primary" />
-                    <span className="text-xs font-bold uppercase tracking-wider text-foreground">
-                      Reglas Automáticas de Margen y Protección de Productos Ajustados
-                    </span>
-                  </div>
-
-                  <div className="flex items-center gap-2 bg-amber-500/10 border border-amber-500/30 rounded-lg px-3 py-1.5">
-                    <Switch
-                      checked={protectTightMargin}
-                      onCheckedChange={setProtectTightMargin}
-                      className="scale-90"
-                    />
-                    <ShieldAlert className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
-                    <span className="text-[11px] font-semibold text-foreground">
-                      No aplicar reglas estándar si Margen Público &lt;
-                    </span>
-                    <Input
-                      type="number"
-                      min="1"
-                      max="60"
-                      value={tightMarginThresholdPct}
-                      onChange={(e) => setTightMarginThresholdPct(Number(e.target.value) || 0)}
-                      className="h-6 w-14 text-xs text-center font-mono font-bold px-1 bg-background"
-                    />
-                    <span className="text-[11px] font-bold text-amber-600 dark:text-amber-400">%</span>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3 pt-1">
-                  <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg border bg-card">
-                    <div>
-                      <p className="text-[11px] font-bold text-foreground">Margen Auto Normal</p>
-                      <p className="text-[10px] text-muted-foreground font-mono">
-                        Divisor equiv.: ÷ {marginToDivisor(autoNormalMarginPct).toFixed(2)}
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-1">
-                      <Input
-                        type="number"
-                        step="0.5"
-                        min="0"
-                        max="80"
-                        value={autoNormalMarginPct}
-                        onChange={(e) => setAutoNormalMarginPct(clampMargin(Number(e.target.value)))}
-                        className="h-7 w-16 text-xs text-right font-mono font-bold"
-                      />
-                      <span className="text-xs font-bold text-muted-foreground">%</span>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg border bg-card">
-                    <div>
-                      <p className="text-[11px] font-bold text-foreground">Desc. Especial Fábrica</p>
-                      <p className="text-[10px] text-muted-foreground">Se resta al Costo Lista</p>
-                    </div>
-                    <div className="flex items-center gap-1">
-                      <Input
-                        type="number"
-                        step="0.5"
-                        min="0"
-                        max="80"
-                        value={factoryDiscountPct}
-                        onChange={(e) => setFactoryDiscountPct(Math.max(0, Math.min(90, Number(e.target.value) || 0)))}
-                        className="h-7 w-16 text-xs text-right font-mono font-bold text-emerald-600 dark:text-emerald-400"
-                      />
-                      <span className="text-xs font-bold text-muted-foreground">%</span>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg border bg-card">
-                    <div>
-                      <p className="text-[11px] font-bold text-foreground">Margen Auto Especial</p>
-                      <p className="text-[10px] text-muted-foreground font-mono">
-                        Divisor equiv.: ÷ {marginToDivisor(autoSpecialMarginPct).toFixed(2)}
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-1">
-                      <Input
-                        type="number"
-                        step="0.5"
-                        min="0"
-                        max="80"
-                        value={autoSpecialMarginPct}
-                        onChange={(e) => setAutoSpecialMarginPct(clampMargin(Number(e.target.value)))}
-                        className="h-7 w-16 text-xs text-right font-mono font-bold text-primary"
-                      />
-                      <span className="text-xs font-bold text-muted-foreground">%</span>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center justify-between gap-1.5 p-2.5 rounded-lg border bg-card flex-wrap">
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => toggleAllSpecialQuote(true)}
-                      className="h-7 text-[10px] font-bold flex-1 border-emerald-500/30 text-emerald-600 dark:text-emerald-400"
-                    >
-                      Todo Esp. (-{factoryDiscountPct}%)
-                    </Button>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => toggleAllSpecialQuote(false)}
-                      className="h-7 text-[10px] font-semibold flex-1"
-                    >
-                      Todo Normal
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={resetAllToAuto}
-                      className="h-7 text-[10px] px-2 text-muted-foreground"
-                      title="Restaurar todas las filas a Modo Automático"
-                    >
-                      <RefreshCw className="h-3 w-3" />
-                    </Button>
-                  </div>
-                </div>
-              </CardContent>
-            </Card>
-
-            {/* BUSCADOR RÁPIDO DEL CATÁLOGO + TABLA DE COTIZACIÓN */}
+            {/* PASO 2: BUSCAR Y AGREGAR PRODUCTOS + TABLA CLARA */}
             <Card className="shadow-sm overflow-hidden print:border-none print:shadow-none">
               <CardHeader className="p-4 pb-3 border-b space-y-3 print:hidden">
-                <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
-                  <div>
-                    <CardTitle className="text-sm font-bold flex items-center gap-2">
-                      <FileSpreadsheet className="h-4 w-4 text-primary" />
-                      Detalle de Productos y Matriz de Márgenes
-                    </CardTitle>
-                    <CardDescription className="text-xs">
-                      En cada fila puedes escribir el <strong>% de margen manual</strong> o dejarlo en <strong>Automático</strong>. Los costos internos no salen en el PDF.
-                    </CardDescription>
-                  </div>
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+                  <CardTitle className="text-sm font-bold flex items-center gap-2">
+                    <span className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-primary text-primary-foreground text-[11px] font-black">
+                      2
+                    </span>
+                    Productos de la Cotización
+                  </CardTitle>
 
                   <div className="flex items-center gap-2 flex-wrap">
-                    <Select onValueChange={(v) => applyMarginPctToEligible(Number(v))}>
-                      <SelectTrigger className="h-8 text-xs w-[180px]">
-                        <SelectValue placeholder="Aplicar % manual a elegibles" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="10" className="text-xs font-mono">10% (÷ 0.90)</SelectItem>
-                        <SelectItem value="12" className="text-xs font-mono">12% (÷ 0.88)</SelectItem>
-                        <SelectItem value="15" className="text-xs font-mono">15% (÷ 0.85)</SelectItem>
-                        <SelectItem value="18" className="text-xs font-mono">18% (÷ 0.82)</SelectItem>
-                        <SelectItem value="20" className="text-xs font-mono">20% (÷ 0.80)</SelectItem>
-                        <SelectItem value="21" className="text-xs font-mono">21% (÷ 0.79)</SelectItem>
-                        <SelectItem value="25" className="text-xs font-mono">25% (÷ 0.75)</SelectItem>
-                        <SelectItem value="30" className="text-xs font-mono">30% (÷ 0.70)</SelectItem>
-                      </SelectContent>
-                    </Select>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={isImportingAI}
+                      onClick={() => aiFileInputRef.current?.click()}
+                      className="h-8 text-xs gap-1.5 border-primary/30 text-primary hover:bg-primary/10"
+                      title="Subir solicitud en Word o PDF para llenar los renglones con IA"
+                    >
+                      {isImportingAI ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
+                      Subir Word / PDF (IA)
+                    </Button>
 
                     <Button
                       variant="outline"
                       size="sm"
                       onClick={() => excelFileInputRef.current?.click()}
                       className="h-8 text-xs gap-1"
+                      title="Cargar productos desde un archivo Excel"
                     >
-                      <Upload className="h-3.5 w-3.5" /> Cargar Excel
+                      <Upload className="h-3.5 w-3.5" /> Excel
                     </Button>
 
                     <Button
                       variant="outline"
                       size="sm"
-                      onClick={() => setActiveTab("catalog")}
-                      className="h-8 text-xs gap-1"
+                      onClick={addBlankItem}
+                      className="h-8 text-xs font-semibold gap-1"
                     >
-                      <Package className="h-3.5 w-3.5 text-primary" /> Ver Listado ({catalogProducts.length})
-                    </Button>
-
-                    <Button onClick={addBlankItem} size="sm" className="h-8 text-xs font-bold gap-1">
-                      <Plus className="h-3.5 w-3.5" /> Nuevo Renglón
+                      <Plus className="h-3.5 w-3.5" /> Producto manual
                     </Button>
                   </div>
                 </div>
 
-                {/* Buscador instantáneo del Catálogo para agregar productos con 1 clic */}
+                {/* Buscador protagonista del catálogo (2,491+ productos reales) */}
                 <div className="relative">
-                  <Search className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
+                  <Search className="absolute left-3.5 top-3 h-4 w-4 text-primary" />
                   <Input
                     value={quickAddQuery}
                     onFocus={() => setIsQuickAddFocused(true)}
                     onBlur={() => setTimeout(() => setIsQuickAddFocused(false), 180)}
                     onChange={(e) => setQuickAddQuery(e.target.value)}
-                    placeholder="🔎 Buscar producto en tu Listado / Catálogo por código o nombre para agregarlo con 1 clic..."
-                    className="pl-9 h-9 text-xs bg-muted/30"
+                    placeholder={`Buscar producto por código, marca o nombre en tu catálogo (${catalogProducts.length} productos) y clic para agregar...`}
+                    className="pl-10 h-10 text-xs bg-background border-primary/30 focus-visible:ring-primary"
                   />
                   {isQuickAddFocused && (
                     <div className="absolute z-30 left-0 right-0 mt-1 rounded-xl border bg-popover text-popover-foreground shadow-xl overflow-hidden">
                       <div className="px-3 py-1.5 bg-muted/50 border-b flex items-center justify-between text-[10px] font-bold uppercase text-muted-foreground">
-                        <span>Resultados del Catálogo ({filteredQuickAdd.length})</span>
+                        <span>
+                          {quickAddQuery.trim()
+                            ? `Coincidencias (${filteredQuickAdd.length})`
+                            : `Sugerencias del Catálogo (${catalogProducts.length} disponibles)`}
+                        </span>
                         <button
                           type="button"
                           onMouseDown={() => openCreateCatalogModal()}
                           className="text-primary hover:underline flex items-center gap-1"
                         >
-                          <Plus className="h-3 w-3" /> Crear producto nuevo en catálogo
+                          <Plus className="h-3 w-3" /> Crear producto nuevo
                         </button>
                       </div>
-                      <div className="max-h-[260px] overflow-y-auto divide-y">
+                      <div className="max-h-[280px] overflow-y-auto divide-y">
                         {filteredQuickAdd.length === 0 ? (
                           <div className="p-4 text-center text-xs text-muted-foreground">
-                            No hay coincidencias. Puedes agregar el producto en la pestaña{" "}
-                            <strong>Listado de Productos</strong>.
+                            No encontramos ese producto. Puedes agregarlo manualmente con <strong>+ Producto manual</strong>.
                           </div>
                         ) : (
                           filteredQuickAdd.map((prod, idx) => {
@@ -2523,14 +2271,14 @@ export default function QuotationsPage() {
                                 key={`${prod.code}-${idx}`}
                                 type="button"
                                 onMouseDown={() => addCatalogProductToQuote(prod)}
-                                className="w-full text-left px-3 py-2 hover:bg-accent/70 transition-colors flex items-center justify-between gap-3"
+                                className="w-full text-left px-3 py-2.5 hover:bg-accent/70 transition-colors flex items-center justify-between gap-3"
                               >
                                 <div className="min-w-0">
                                   <div className="flex items-center gap-1.5 flex-wrap">
-                                    <Badge variant="outline" className="text-[9px] font-mono py-0">
+                                    <Badge variant="outline" className="text-[10px] font-mono py-0">
                                       {prod.code}
                                     </Badge>
-                                    <span className="text-xs font-semibold text-foreground truncate">
+                                    <span className="text-xs font-semibold text-foreground">
                                       {prod.description}
                                     </span>
                                     {tight && (
@@ -2544,16 +2292,16 @@ export default function QuotationsPage() {
                                   </div>
                                   <p className="text-[10px] text-muted-foreground mt-0.5">
                                     {prod.unit} • {prod.sourceLabel}
-                                    {pubMargin !== null ? ` • Margen Púb.: ${pubMargin.toFixed(1)}%` : ""}
+                                    {pubMargin !== null ? ` • Margen público: ${pubMargin.toFixed(1)}%` : ""}
                                   </p>
                                 </div>
                                 <div className="text-right font-mono shrink-0">
-                                  <div className="text-[11px] font-bold text-foreground">
-                                    Costo: ${prod.costoLista.toFixed(2)}
+                                  <div className="text-xs font-bold text-foreground">
+                                    PAD: ${prod.costoLista.toFixed(2)}
                                   </div>
                                   {prod.precioPublico > 0 && (
                                     <div className="text-[10px] text-muted-foreground">
-                                      Púb.: ${prod.precioPublico.toFixed(2)}
+                                      Público: ${prod.precioPublico.toFixed(2)}
                                     </div>
                                   )}
                                 </div>
@@ -2565,396 +2313,531 @@ export default function QuotationsPage() {
                     </div>
                   )}
                 </div>
-              </CardHeader>
 
-              <CardContent className="p-0">
-                <div className="overflow-x-auto">
-                  <Table className="text-xs">
-                    <TableHeader className="bg-muted/60 text-[10px] uppercase tracking-wider">
-                      <TableRow>
-                        <TableHead className="w-[88px] font-bold">Renglón</TableHead>
-                        <TableHead className="min-w-[235px] font-bold">Descripción del Producto</TableHead>
-                        <TableHead className="w-[105px] text-center font-bold">Unidad</TableHead>
-                        <TableHead className="w-[102px] text-right font-bold print:hidden">Costo Lista</TableHead>
-                        <TableHead className="w-[102px] text-right font-bold print:hidden">P. Público</TableHead>
-                        <TableHead className="w-[90px] text-center font-bold print:hidden">Margen Púb.</TableHead>
-                        <TableHead className="w-[95px] text-center font-bold print:hidden">Cot. Esp.</TableHead>
-                        <TableHead className="w-[165px] text-center font-bold print:hidden">
-                          Modo y % Margen
-                        </TableHead>
-                        <TableHead className="w-[100px] text-right font-bold text-primary print:text-slate-900">
-                          P. Unit. ($)
-                        </TableHead>
-                        <TableHead className="w-[74px] text-right font-bold">Cant.</TableHead>
-                        <TableHead className="w-[108px] text-right font-bold text-primary print:text-slate-900">
-                          Subtotal ($)
-                        </TableHead>
-                        <TableHead className="w-[92px] text-right font-bold text-emerald-600 dark:text-emerald-400 print:hidden">
-                          Utilidad
-                        </TableHead>
-                        <TableHead className="w-[96px] text-center print:hidden">Acciones</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {calculatedItems.map(({ item, calcs }, index) => (
-                        <TableRow
-                          key={item.id}
-                          className={cn(
-                            "transition-colors",
-                            calcs.isRuleExempt && "bg-amber-500/[0.04] hover:bg-amber-500/[0.08]"
-                          )}
-                        >
-                          {/* 1. Renglón / Código */}
-                          <TableCell className="p-1.5 align-top">
+                {/* Barra compacta de Reglas de Margen (colapsada por defecto para no abrumar) */}
+                <div className="rounded-lg border bg-muted/25 px-3 py-2 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <div className="flex flex-wrap items-center gap-2 text-muted-foreground">
+                      <SlidersHorizontal className="h-3.5 w-3.5 text-primary shrink-0" />
+                      <span>
+                        Regla automática:{" "}
+                        <strong className="text-foreground">Normal {autoNormalMarginPct}%</strong> •{" "}
+                        <strong className="text-foreground">Especial (-{factoryDiscountPct}% / {autoSpecialMarginPct}%)</strong>
+                        {protectTightMargin && (
+                          <>
+                            {" "}
+                            •{" "}
+                            <span className="text-amber-600 dark:text-amber-400 font-semibold">
+                              Protegidos si margen &lt; {tightMarginThresholdPct}%
+                            </span>
+                          </>
+                        )}
+                      </span>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => setShowMarginRulesPanel((prev) => !prev)}
+                      className="h-6 px-2 text-[11px] gap-1 text-primary hover:bg-primary/10 font-semibold"
+                    >
+                      {showMarginRulesPanel ? (
+                        <>
+                          <ChevronUp className="h-3.5 w-3.5" /> Ocultar reglas
+                        </>
+                      ) : (
+                        <>
+                          <ChevronDown className="h-3.5 w-3.5" /> Ajustar reglas
+                        </>
+                      )}
+                    </Button>
+                  </div>
+
+                  {showMarginRulesPanel && (
+                    <div className="pt-2 border-t border-border/60 space-y-2.5">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                        <div className="flex items-center justify-between gap-2 p-2 rounded-md border bg-card">
+                          <span className="text-[11px] font-medium">Ganancia Normal</span>
+                          <div className="flex items-center gap-1">
                             <Input
-                              value={item.code || ""}
-                              onChange={(e) => updateItem(item.id, { code: e.target.value })}
-                              placeholder={`R-${index + 1}`}
-                              className="h-8 text-[11px] font-mono font-semibold print:border-none print:p-0"
+                              type="number"
+                              step="0.5"
+                              min="0"
+                              max="80"
+                              value={autoNormalMarginPct}
+                              onChange={(e) => setAutoNormalMarginPct(clampMargin(Number(e.target.value)))}
+                              className="h-7 w-14 text-xs text-right font-mono font-bold"
                             />
-                          </TableCell>
+                            <span className="text-xs font-bold">%</span>
+                          </div>
+                        </div>
 
-                          {/* 2. Descripción + Badges de Estado / Regla */}
-                          <TableCell className="p-1.5 align-top">
+                        <div className="flex items-center justify-between gap-2 p-2 rounded-md border bg-card">
+                          <span className="text-[11px] font-medium">Desc. Fábrica (Esp.)</span>
+                          <div className="flex items-center gap-1">
                             <Input
-                              value={item.description}
-                              onChange={(e) => updateItem(item.id, { description: e.target.value })}
-                              placeholder="Descripción técnica del producto..."
-                              className="h-8 text-xs font-medium print:border-none print:p-0 print:font-bold"
+                              type="number"
+                              step="0.5"
+                              min="0"
+                              max="80"
+                              value={factoryDiscountPct}
+                              onChange={(e) => setFactoryDiscountPct(Math.max(0, Math.min(90, Number(e.target.value) || 0)))}
+                              className="h-7 w-14 text-xs text-right font-mono font-bold text-emerald-600 dark:text-emerald-400"
                             />
-                            <div className="flex items-center gap-1.5 flex-wrap mt-1 print:hidden">
-                              {calcs.isRuleExempt && (
-                                <Badge
-                                  variant="outline"
-                                  className="text-[9px] py-0 px-1.5 border-amber-500/50 bg-amber-500/10 text-amber-700 dark:text-amber-300 font-semibold gap-1"
-                                  title="Este producto tiene margen ajustado y está exento de las reglas automáticas estándar"
-                                >
-                                  <ShieldAlert className="h-2.5 w-2.5" />
-                                  Margen Ajustado · Regla Exenta
-                                </Badge>
-                              )}
-                              {calcs.appliesSpecialDiscount && (
-                                <Badge
-                                  variant="outline"
-                                  className="text-[9px] py-0 px-1.5 border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 font-mono"
-                                >
-                                  Costo Esp.: ${calcs.costoReal.toFixed(2)} (-{factoryDiscountPct}%)
-                                </Badge>
-                              )}
-                              {calcs.exceedsPublicPrice && (
-                                <Badge
-                                  variant="outline"
-                                  className="text-[9px] py-0 px-1.5 border-rose-500/50 bg-rose-500/10 text-rose-600 dark:text-rose-400 gap-1"
-                                  title="El precio cotizado supera al Precio Público ingresado"
-                                >
-                                  <AlertTriangle className="h-2.5 w-2.5" />
-                                  Supera P. Público
-                                </Badge>
-                              )}
-                            </div>
-                          </TableCell>
+                            <span className="text-xs font-bold">%</span>
+                          </div>
+                        </div>
 
-                          {/* 3. Unidad */}
-                          <TableCell className="p-1.5 align-top">
+                        <div className="flex items-center justify-between gap-2 p-2 rounded-md border bg-card">
+                          <span className="text-[11px] font-medium">Ganancia Especial</span>
+                          <div className="flex items-center gap-1">
                             <Input
-                              value={item.unit || ""}
-                              onChange={(e) => updateItem(item.id, { unit: e.target.value })}
-                              placeholder="Galón"
-                              className="h-8 text-[11px] text-center print:border-none print:p-0"
+                              type="number"
+                              step="0.5"
+                              min="0"
+                              max="80"
+                              value={autoSpecialMarginPct}
+                              onChange={(e) => setAutoSpecialMarginPct(clampMargin(Number(e.target.value)))}
+                              className="h-7 w-14 text-xs text-right font-mono font-bold text-primary"
                             />
-                          </TableCell>
+                            <span className="text-xs font-bold">%</span>
+                          </div>
+                        </div>
 
-                          {/* 4. Costo Lista */}
-                          <TableCell className="p-1.5 align-top print:hidden">
-                            <div className="relative">
-                              <span className="absolute left-2 top-2 text-[10px] text-muted-foreground">$</span>
-                              <Input
-                                type="number"
-                                step="0.01"
-                                value={item.costoLista || ""}
-                                onChange={(e) => updateItem(item.id, { costoLista: Number(e.target.value) })}
-                                placeholder="0.00"
-                                className="h-8 pl-5 text-xs text-right font-mono font-semibold"
-                              />
-                            </div>
-                          </TableCell>
-
-                          {/* 5. Precio Público */}
-                          <TableCell className="p-1.5 align-top print:hidden">
-                            <div className="relative">
-                              <span className="absolute left-2 top-2 text-[10px] text-muted-foreground">$</span>
-                              <Input
-                                type="number"
-                                step="0.01"
-                                value={item.precioPublico || ""}
-                                onChange={(e) => updateItem(item.id, { precioPublico: Number(e.target.value) })}
-                                placeholder="0.00"
-                                className="h-8 pl-5 text-xs text-right font-mono font-semibold"
-                              />
-                            </div>
-                          </TableCell>
-
-                          {/* 6. Margen Público + Escudo de Margen Ajustado */}
-                          <TableCell className="p-1.5 align-top text-center print:hidden">
-                            <div className="flex flex-col items-center gap-0.5">
-                              <Badge
-                                variant="outline"
-                                className={cn(
-                                  "text-[10px] font-mono font-bold",
-                                  calcs.margenPublico >= 25
-                                    ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
-                                    : calcs.margenPublico >= tightMarginThresholdPct
-                                    ? "border-blue-500/40 bg-blue-500/10 text-blue-700 dark:text-blue-400"
-                                    : calcs.margenPublico > 0
-                                    ? "border-amber-500/50 bg-amber-500/15 text-amber-700 dark:text-amber-300"
-                                    : "text-muted-foreground"
-                                )}
-                              >
-                                {calcs.margenPublico > 0 ? `${calcs.margenPublico.toFixed(1)}%` : "—"}
-                              </Badge>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  updateItem(item.id, { isTightMarginOverride: !item.isTightMarginOverride })
-                                }
-                                className={cn(
-                                  "text-[9px] flex items-center gap-0.5 px-1.5 py-0.5 rounded transition-colors",
-                                  calcs.isTightMargin
-                                    ? "text-amber-600 dark:text-amber-400 font-bold bg-amber-500/10"
-                                    : "text-muted-foreground hover:text-foreground"
-                                )}
-                                title="Marcar o desmarcar manualmente como producto de Margen Ajustado (exento de reglas)"
-                              >
-                                {calcs.isTightMargin ? (
-                                  <>
-                                    <ShieldAlert className="h-2.5 w-2.5" /> Ajustado
-                                  </>
-                                ) : (
-                                  <>
-                                    <ShieldCheck className="h-2.5 w-2.5" /> Normal
-                                  </>
-                                )}
-                              </button>
-                            </div>
-                          </TableCell>
-
-                          {/* 7. Toggle Cotización Especial */}
-                          <TableCell className="p-1.5 align-top text-center print:hidden">
-                            <div className="flex flex-col items-center gap-0.5 pt-0.5">
-                              <Switch
-                                checked={item.isSpecialQuote}
-                                disabled={calcs.isRuleExempt && item.pricingMode === "auto"}
-                                onCheckedChange={(checked) => updateItem(item.id, { isSpecialQuote: checked })}
-                                className="scale-90"
-                              />
-                              <span
-                                className={cn(
-                                  "text-[9px] font-semibold",
-                                  calcs.appliesSpecialDiscount ? "text-emerald-600 dark:text-emerald-400" : "text-muted-foreground"
-                                )}
-                              >
-                                {calcs.isRuleExempt && item.pricingMode === "auto"
-                                  ? "Exento"
-                                  : item.isSpecialQuote
-                                  ? `-${factoryDiscountPct}%`
-                                  : "Normal"}
-                              </span>
-                            </div>
-                          </TableCell>
-
-                          {/* 8. MODO (AUTO / MANUAL) + INPUT DIRECTO DE % SIEMPRE DISPONIBLE */}
-                          <TableCell className="p-1.5 align-top print:hidden">
-                            <div className="flex items-center gap-1">
-                              <Button
-                                type="button"
-                                variant={item.pricingMode === "manual" ? "default" : "outline"}
-                                size="sm"
-                                onClick={() => {
-                                  const nextMode = item.pricingMode === "auto" ? "manual" : "auto"
-                                  updateItem(item.id, {
-                                    pricingMode: nextMode,
-                                    manualMarginPct:
-                                      nextMode === "manual"
-                                        ? Number(calcs.effectiveMarginPct.toFixed(1))
-                                        : item.isSpecialQuote
-                                        ? autoSpecialMarginPct
-                                        : autoNormalMarginPct,
-                                  })
-                                }}
-                                className={cn(
-                                  "h-8 px-2 text-[10px] font-bold shrink-0 gap-1",
-                                  item.pricingMode === "manual"
-                                    ? "bg-amber-600 hover:bg-amber-700 text-white"
-                                    : "border-primary/30 text-primary hover:bg-primary/10"
-                                )}
-                                title={
-                                  item.pricingMode === "auto"
-                                    ? "En Automático (clic para fijar porcentaje manual)"
-                                    : "En Manual (clic para volver a cálculo Automático)"
-                                }
-                              >
-                                {item.pricingMode === "auto" ? (
-                                  <>
-                                    <Wand2 className="h-3 w-3" /> Auto
-                                  </>
-                                ) : (
-                                  "Manual"
-                                )}
-                              </Button>
-
-                              <div className="relative flex-1 min-w-[68px]">
-                                <Input
-                                  type="number"
-                                  step="0.5"
-                                  min="0"
-                                  max="95"
-                                  value={
-                                    item.pricingMode === "manual"
-                                      ? item.manualMarginPct
-                                      : Number(calcs.effectiveMarginPct.toFixed(1))
-                                  }
-                                  onChange={(e) => {
-                                    const val = clampMargin(Number(e.target.value))
-                                    updateItem(item.id, {
-                                      pricingMode: "manual",
-                                      manualMarginPct: val,
-                                    })
-                                  }}
-                                  className={cn(
-                                    "h-8 pr-5 text-xs text-right font-mono font-bold",
-                                    item.pricingMode === "manual" && "border-amber-500/60 bg-amber-500/5"
-                                  )}
-                                  title="Escribe cualquier porcentaje de margen manualmente"
-                                />
-                                <span className="absolute right-2 top-2 text-[10px] font-bold text-muted-foreground">%</span>
-                              </div>
-                            </div>
-                            <div className="flex items-center justify-between text-[9px] text-muted-foreground font-mono mt-0.5 px-0.5">
-                              <span>÷ {calcs.effectiveDivisor.toFixed(3)}</span>
-                              <span className="truncate max-w-[95px]" title={calcs.appliedRuleLabel}>
-                                {calcs.appliedRuleLabel}
-                              </span>
-                            </div>
-                          </TableCell>
-
-                          {/* 9. Precio Unitario Final */}
-                          <TableCell className="p-1.5 align-top text-right font-mono font-bold text-sm text-foreground pt-2.5">
-                            ${calcs.precioUnitarioFinal.toFixed(2)}
-                          </TableCell>
-
-                          {/* 10. Cantidad */}
-                          <TableCell className="p-1.5 align-top">
+                        <div className="flex items-center justify-between gap-2 p-2 rounded-md border bg-amber-500/10 border-amber-500/30">
+                          <div className="flex items-center gap-1.5">
+                            <Switch
+                              checked={protectTightMargin}
+                              onCheckedChange={setProtectTightMargin}
+                              className="scale-75"
+                            />
+                            <span className="text-[11px] font-semibold">Proteger &lt;</span>
+                          </div>
+                          <div className="flex items-center gap-1">
                             <Input
                               type="number"
                               min="1"
-                              value={item.quantity || ""}
-                              onChange={(e) => updateItem(item.id, { quantity: Math.max(1, Number(e.target.value)) })}
-                              className="h-8 text-xs text-right font-mono font-bold print:border-none print:p-0"
+                              max="60"
+                              value={tightMarginThresholdPct}
+                              onChange={(e) => setTightMarginThresholdPct(Number(e.target.value) || 0)}
+                              className="h-7 w-14 text-xs text-right font-mono font-bold bg-background"
                             />
-                          </TableCell>
+                            <span className="text-xs font-bold text-amber-600 dark:text-amber-400">%</span>
+                          </div>
+                        </div>
+                      </div>
 
-                          {/* 11. Subtotal */}
-                          <TableCell className="p-1.5 align-top text-right font-mono font-black text-sm text-primary pt-2.5 print:text-slate-900">
-                            ${calcs.subtotal.toFixed(2)}
-                          </TableCell>
-
-                          {/* 12. Utilidad */}
-                          <TableCell className="p-1.5 align-top text-right font-mono pt-2 print:hidden">
-                            <div
-                              className={cn(
-                                "text-xs font-bold",
-                                calcs.utilidadItem >= 0
-                                  ? "text-emerald-600 dark:text-emerald-400"
-                                  : "text-rose-600 dark:text-rose-400"
-                              )}
-                            >
-                              {calcs.utilidadItem >= 0 ? "+" : ""}${calcs.utilidadItem.toFixed(2)}
-                            </div>
-                            <div className="text-[9px] text-muted-foreground">{calcs.margenItemPct.toFixed(1)}%</div>
-                          </TableCell>
-
-                          {/* 13. Acciones */}
-                          <TableCell className="p-1.5 align-top text-center print:hidden">
-                            <div className="flex items-center justify-center gap-0.5">
-                              <Button
-                                variant="ghost"
-                                size="icon"
-                                className="h-7 w-7 text-muted-foreground hover:text-primary"
-                                onClick={() => handleSaveRowToCatalog(item)}
-                                title="Guardar este producto en el Listado de Productos (Catálogo)"
-                              >
-                                <BookmarkPlus className="h-3.5 w-3.5" />
-                              </Button>
-                              <Button
-                                variant="ghost"
-                                size="icon"
-                                className="h-7 w-7 text-muted-foreground hover:text-blue-600"
-                                onClick={() => duplicateItem(item)}
-                                title="Duplicar renglón"
-                              >
-                                <Copy className="h-3.5 w-3.5" />
-                              </Button>
-                              <Button
-                                variant="ghost"
-                                size="icon"
-                                className="h-7 w-7 text-muted-foreground hover:text-destructive"
-                                onClick={() => removeItem(item.id)}
-                                title="Eliminar renglón"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </Button>
-                            </div>
-                          </TableCell>
-                        </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
+                      {items.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-2 pt-1">
+                          <span className="text-[10px] text-muted-foreground font-semibold uppercase">Aplicar a todos:</span>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => toggleAllSpecialQuote(true)}
+                            className="h-7 text-[11px] border-emerald-500/30 text-emerald-600 dark:text-emerald-400"
+                          >
+                            Activar Esp. (-{factoryDiscountPct}%)
+                          </Button>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => toggleAllSpecialQuote(false)}
+                            className="h-7 text-[11px]"
+                          >
+                            Poner en Normal
+                          </Button>
+                          <Select onValueChange={(v) => applyMarginPctToEligible(Number(v))}>
+                            <SelectTrigger className="h-7 text-[11px] w-[165px]">
+                              <SelectValue placeholder="Fijar % manual a todos..." />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {[10, 12, 15, 18, 20, 21, 25, 30].map((pct) => (
+                                <SelectItem key={pct} value={String(pct)} className="text-xs font-mono">
+                                  {pct}% ganancia manual
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={resetAllToAuto}
+                            className="h-7 text-[11px] text-muted-foreground gap-1"
+                          >
+                            <RefreshCw className="h-3 w-3" /> Volver todo a Auto
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
+              </CardHeader>
 
-                {/* BARRA INFERIOR DE RESUMEN FISCAL */}
-                <div className="p-3.5 border-t bg-muted/30 flex flex-col lg:flex-row justify-between items-start lg:items-center gap-3 print:hidden">
-                  <div className="flex items-center gap-3 flex-wrap">
-                    <Button variant="outline" size="sm" onClick={addBlankItem} className="h-8 text-xs font-bold gap-1.5">
-                      <Plus className="h-3.5 w-3.5" /> Añadir Renglón
-                    </Button>
-                    <div className="flex items-center gap-2 pl-2 border-l border-border">
-                      <Switch
-                        checked={applyRetention1Pct}
-                        onCheckedChange={setApplyRetention1Pct}
-                        className="scale-90"
-                      />
-                      <span className="text-xs text-muted-foreground">
-                        Aplicar Retención 1% IVA (Gran Contribuyente)
-                      </span>
+              <CardContent className="p-0">
+                {calculatedItems.length === 0 ? (
+                  <div className="py-14 px-6 text-center space-y-3 print:hidden">
+                    <div className="h-12 w-12 rounded-2xl bg-primary/10 text-primary mx-auto flex items-center justify-center">
+                      <Package className="h-6 w-6" />
+                    </div>
+                    <div className="space-y-1 max-w-md mx-auto">
+                      <p className="text-sm font-bold text-foreground">
+                        Cotización lista para comenzar
+                      </p>
+                      <p className="text-xs text-muted-foreground leading-relaxed">
+                        Usa el buscador de arriba para elegir productos de tu catálogo ({catalogProducts.length} disponibles),
+                        sube un pliego en <strong>Word / PDF</strong> o agrega un producto manual.
+                      </p>
+                    </div>
+                    <div className="flex items-center justify-center gap-2 pt-1 flex-wrap">
+                      <Button size="sm" onClick={() => setActiveTab("catalog")} className="h-8 text-xs font-bold gap-1.5">
+                        <Package className="h-3.5 w-3.5" /> Explorar Listado de Productos
+                      </Button>
+                      <Button size="sm" variant="outline" onClick={addBlankItem} className="h-8 text-xs gap-1.5">
+                        <Plus className="h-3.5 w-3.5" /> Agregar producto manual
+                      </Button>
                     </div>
                   </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <Table className="text-xs">
+                      <TableHeader className="bg-muted/60 text-[10px] uppercase tracking-wider">
+                        <TableRow>
+                          <TableHead className="min-w-[290px] font-bold">Producto (Descripción / Código / Unidad)</TableHead>
+                          <TableHead className="w-[78px] text-right font-bold">Cant.</TableHead>
+                          <TableHead className="w-[140px] text-right font-bold print:hidden">Costo (PAD) / Púb.</TableHead>
+                          <TableHead className="w-[95px] text-center font-bold print:hidden">Desc. Fábrica</TableHead>
+                          <TableHead className="w-[165px] text-center font-bold print:hidden">% Ganancia</TableHead>
+                          <TableHead className="w-[105px] text-right font-bold text-primary print:text-slate-900">
+                            Precio Unit.
+                          </TableHead>
+                          <TableHead className="w-[110px] text-right font-bold text-primary print:text-slate-900">
+                            Subtotal
+                          </TableHead>
+                          <TableHead className="w-[115px] text-right font-bold text-emerald-600 dark:text-emerald-400 print:hidden">
+                            Ganancia
+                          </TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {calculatedItems.map(({ item, calcs }, index) => (
+                          <TableRow
+                            key={item.id}
+                            className={cn(
+                              "transition-colors",
+                              calcs.isRuleExempt && "bg-amber-500/[0.04] hover:bg-amber-500/[0.08]"
+                            )}
+                          >
+                            {/* 1. PRODUCTO (Descripción amplia + Código y Unidad limpios debajo) */}
+                            <TableCell className="p-2 align-top space-y-1.5">
+                              <Input
+                                value={item.description}
+                                onChange={(e) => updateItem(item.id, { description: e.target.value })}
+                                placeholder="Nombre o descripción técnica del producto..."
+                                className="h-8 text-xs font-semibold print:border-none print:p-0 print:font-bold"
+                              />
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <Input
+                                  value={item.code || ""}
+                                  onChange={(e) => updateItem(item.id, { code: e.target.value })}
+                                  placeholder={`R-${index + 1}`}
+                                  className="h-6 w-24 text-[10px] font-mono px-1.5 bg-muted/40 print:border-none print:p-0"
+                                  title="Código o número de renglón"
+                                />
+                                <Input
+                                  value={item.unit || ""}
+                                  onChange={(e) => updateItem(item.id, { unit: e.target.value })}
+                                  placeholder="Unidad"
+                                  className="h-6 w-28 text-[10px] px-1.5 bg-muted/40 print:border-none print:p-0"
+                                  title="Presentación o unidad de medida"
+                                />
+                                {calcs.isRuleExempt && (
+                                  <Badge
+                                    variant="outline"
+                                    className="text-[9px] py-0 px-1.5 border-amber-500/50 bg-amber-500/10 text-amber-700 dark:text-amber-300 font-semibold gap-1 print:hidden"
+                                    title="Producto con margen ajustado: protegido contra las reglas automáticas"
+                                  >
+                                    <ShieldAlert className="h-2.5 w-2.5" />
+                                    Margen Ajustado
+                                  </Badge>
+                                )}
+                                {calcs.exceedsPublicPrice && (
+                                  <Badge
+                                    variant="outline"
+                                    className="text-[9px] py-0 px-1.5 border-rose-500/50 bg-rose-500/10 text-rose-600 dark:text-rose-400 gap-1 print:hidden"
+                                  >
+                                    <AlertTriangle className="h-2.5 w-2.5" />
+                                    Arriba de P. Público
+                                  </Badge>
+                                )}
+                              </div>
+                            </TableCell>
 
-                  <div className="flex items-center gap-4 flex-wrap text-xs font-mono">
-                    <span className="text-muted-foreground">
-                      {items.length} {items.length === 1 ? "renglón" : "renglones"}
-                    </span>
-                    <span>
-                      Subtotal s/IVA: <strong>${totals.subtotalSinIva.toFixed(2)}</strong>
-                    </span>
-                    <span>
-                      IVA 13%: <strong>${totals.iva13.toFixed(2)}</strong>
-                    </span>
-                    {applyRetention1Pct && (
-                      <span className="text-amber-600 dark:text-amber-400">
-                        Ret. 1%: <strong>-${totals.retencion1.toFixed(2)}</strong>
-                      </span>
-                    )}
-                    <span className="text-sm font-black text-primary">
-                      TOTAL: ${totals.totalCotizado.toFixed(2)}
-                    </span>
+                            {/* 2. CANTIDAD */}
+                            <TableCell className="p-2 align-top">
+                              <Input
+                                type="number"
+                                min="1"
+                                value={item.quantity || ""}
+                                onChange={(e) => updateItem(item.id, { quantity: Math.max(1, Number(e.target.value)) })}
+                                className="h-8 text-xs text-right font-mono font-bold print:border-none print:p-0"
+                              />
+                            </TableCell>
+
+                            {/* 3. COSTO PAD (c/IVA) + PRECIO PÚBLICO Y MARGEN DE REFERENCIA */}
+                            <TableCell className="p-2 align-top print:hidden">
+                              <div className="relative">
+                                <span className="absolute left-2 top-2 text-[10px] text-muted-foreground">$</span>
+                                <Input
+                                  type="number"
+                                  step="0.01"
+                                  value={item.costoLista || ""}
+                                  onChange={(e) => updateItem(item.id, { costoLista: Number(e.target.value) })}
+                                  placeholder="0.00"
+                                  className="h-8 pl-5 text-xs text-right font-mono font-semibold"
+                                  title="Costo Lista (PAD con IVA)"
+                                />
+                              </div>
+                              <div className="flex items-center justify-between gap-1 mt-1 text-[10px] text-muted-foreground font-mono">
+                                <span title="Precio sugerido al público (PSM con IVA)">
+                                  Púb:
+                                  <input
+                                    type="number"
+                                    step="0.01"
+                                    value={item.precioPublico || ""}
+                                    onChange={(e) => updateItem(item.id, { precioPublico: Number(e.target.value) })}
+                                    className="w-14 ml-1 bg-transparent border-b border-border/70 text-right text-foreground focus:outline-none focus:border-primary"
+                                    placeholder="0.00"
+                                  />
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    updateItem(item.id, { isTightMarginOverride: !item.isTightMarginOverride })
+                                  }
+                                  className={cn(
+                                    "px-1 rounded text-[9px] font-bold",
+                                    calcs.isTightMargin
+                                      ? "bg-amber-500/15 text-amber-600 dark:text-amber-400"
+                                      : "text-emerald-600 dark:text-emerald-400 hover:bg-muted"
+                                  )}
+                                  title="Clic para activar o quitar protección de Margen Ajustado en este producto"
+                                >
+                                  {calcs.margenPublico > 0 ? `${calcs.margenPublico.toFixed(0)}%` : "Normal"}
+                                </button>
+                              </div>
+                            </TableCell>
+
+                            {/* 4. DESCUENTO FÁBRICA */}
+                            <TableCell className="p-2 align-top text-center print:hidden">
+                              <div className="flex flex-col items-center gap-1 pt-0.5">
+                                <Switch
+                                  checked={item.isSpecialQuote}
+                                  disabled={calcs.isRuleExempt && item.pricingMode === "auto"}
+                                  onCheckedChange={(checked) => updateItem(item.id, { isSpecialQuote: checked })}
+                                  className="scale-90"
+                                />
+                                <span
+                                  className={cn(
+                                    "text-[10px] font-semibold",
+                                    calcs.appliesSpecialDiscount
+                                      ? "text-emerald-600 dark:text-emerald-400"
+                                      : "text-muted-foreground"
+                                  )}
+                                >
+                                  {calcs.isRuleExempt && item.pricingMode === "auto"
+                                    ? "Exento"
+                                    : item.isSpecialQuote
+                                    ? `-${factoryDiscountPct}%`
+                                    : "No"}
+                                </span>
+                              </div>
+                            </TableCell>
+
+                            {/* 5. % GANANCIA (AUTO O MANUAL) */}
+                            <TableCell className="p-2 align-top print:hidden">
+                              <div className="flex items-center gap-1">
+                                <Button
+                                  type="button"
+                                  variant={item.pricingMode === "manual" ? "default" : "outline"}
+                                  size="sm"
+                                  onClick={() => {
+                                    const nextMode = item.pricingMode === "auto" ? "manual" : "auto"
+                                    updateItem(item.id, {
+                                      pricingMode: nextMode,
+                                      manualMarginPct:
+                                        nextMode === "manual"
+                                          ? Number(calcs.effectiveMarginPct.toFixed(1))
+                                          : item.isSpecialQuote
+                                          ? autoSpecialMarginPct
+                                          : autoNormalMarginPct,
+                                    })
+                                  }}
+                                  className={cn(
+                                    "h-8 px-2 text-[10px] font-bold shrink-0 gap-1",
+                                    item.pricingMode === "manual"
+                                      ? "bg-amber-600 hover:bg-amber-700 text-white"
+                                      : "border-primary/30 text-primary hover:bg-primary/10"
+                                  )}
+                                  title={
+                                    item.pricingMode === "auto"
+                                      ? `Automático (÷ ${calcs.effectiveDivisor.toFixed(2)}). Clic para editar manual.`
+                                      : `Manual (÷ ${calcs.effectiveDivisor.toFixed(2)}). Clic para volver a Automático.`
+                                  }
+                                >
+                                  {item.pricingMode === "auto" ? (
+                                    <>
+                                      <Wand2 className="h-3 w-3" /> Auto
+                                    </>
+                                  ) : (
+                                    "Manual"
+                                  )}
+                                </Button>
+
+                                <div className="relative flex-1 min-w-[66px]">
+                                  <Input
+                                    type="number"
+                                    step="0.5"
+                                    min="0"
+                                    max="95"
+                                    value={
+                                      item.pricingMode === "manual"
+                                        ? item.manualMarginPct
+                                        : Number(calcs.effectiveMarginPct.toFixed(1))
+                                    }
+                                    onChange={(e) => {
+                                      const val = clampMargin(Number(e.target.value))
+                                      updateItem(item.id, {
+                                        pricingMode: "manual",
+                                        manualMarginPct: val,
+                                      })
+                                    }}
+                                    className={cn(
+                                      "h-8 pr-5 text-xs text-right font-mono font-bold",
+                                      item.pricingMode === "manual" && "border-amber-500/60 bg-amber-500/5"
+                                    )}
+                                    title={`Escribe el porcentaje de ganancia deseado (divisor equivalente: ÷ ${calcs.effectiveDivisor.toFixed(3)})`}
+                                  />
+                                  <span className="absolute right-2 top-2 text-[10px] font-bold text-muted-foreground">%</span>
+                                </div>
+                              </div>
+                            </TableCell>
+
+                            {/* 6. PRECIO UNITARIO FINAL */}
+                            <TableCell className="p-2 align-top text-right font-mono font-bold text-sm text-foreground pt-3">
+                              ${calcs.precioUnitarioFinal.toFixed(2)}
+                            </TableCell>
+
+                            {/* 7. SUBTOTAL */}
+                            <TableCell className="p-2 align-top text-right font-mono font-black text-sm text-primary pt-3 print:text-slate-900">
+                              ${calcs.subtotal.toFixed(2)}
+                            </TableCell>
+
+                            {/* 8. GANANCIA + ACCIONES COMPACTAS */}
+                            <TableCell className="p-2 align-top text-right print:hidden">
+                              <div
+                                className={cn(
+                                  "text-xs font-mono font-bold",
+                                  calcs.utilidadItem >= 0
+                                    ? "text-emerald-600 dark:text-emerald-400"
+                                    : "text-rose-600 dark:text-rose-400"
+                                )}
+                              >
+                                {calcs.utilidadItem >= 0 ? "+" : ""}${calcs.utilidadItem.toFixed(2)}
+                              </div>
+                              <div className="flex items-center justify-end gap-0.5 mt-1">
+                                {!item.catalogProductId && (
+                                  <Button
+                                    variant="ghost"
+                                    size="icon"
+                                    className="h-6 w-6 text-muted-foreground hover:text-primary"
+                                    onClick={() => handleSaveRowToCatalog(item)}
+                                    title="Guardar en el Listado de Productos"
+                                  >
+                                    <BookmarkPlus className="h-3.5 w-3.5" />
+                                  </Button>
+                                )}
+                                <Button
+                                  variant="ghost"
+                                  size="icon"
+                                  className="h-6 w-6 text-muted-foreground hover:text-blue-600"
+                                  onClick={() => duplicateItem(item)}
+                                  title="Duplicar línea"
+                                >
+                                  <Copy className="h-3 w-3" />
+                                </Button>
+                                <Button
+                                  variant="ghost"
+                                  size="icon"
+                                  className="h-6 w-6 text-muted-foreground hover:text-destructive"
+                                  onClick={() => removeItem(item.id)}
+                                  title="Quitar producto"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </Button>
+                              </div>
+                            </TableCell>
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                    </Table>
                   </div>
-                </div>
+                )}
 
-                {/* Monto en letras (vista previa de lo que saldrá en el PDF formal) */}
-                <div className="px-4 py-2 bg-primary/5 border-t text-[11px] font-semibold text-primary flex items-center justify-between gap-2 print:hidden">
-                  <span className="truncate">{numberToSpanishDollars(totals.totalCotizado)}</span>
-                  <span className="text-[10px] text-muted-foreground shrink-0">Incluido en el PDF Formal</span>
-                </div>
+                {/* PASO 3: RESUMEN FINAL Y RENTABILIDAD (SOLO DATOS REALES) */}
+                {calculatedItems.length > 0 && (
+                  <div className="border-t bg-muted/20 p-4 space-y-3 print:hidden">
+                    <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                      {/* Izquierda: Retención 1% + Rentabilidad interna */}
+                      <div className="space-y-2">
+                        <label className="inline-flex items-center gap-2 text-xs text-muted-foreground cursor-pointer select-none">
+                          <Switch
+                            checked={applyRetention1Pct}
+                            onCheckedChange={setApplyRetention1Pct}
+                            className="scale-90"
+                          />
+                          <span>Cliente Gran Contribuyente (aplicar Retención 1% IVA)</span>
+                        </label>
+                        <div className="flex flex-wrap items-center gap-3 text-xs font-mono">
+                          <span className="px-2.5 py-1 rounded-md border bg-card text-muted-foreground">
+                            Costo real: <strong className="text-foreground">${totals.costoTotal.toFixed(2)}</strong>
+                          </span>
+                          <span className="px-2.5 py-1 rounded-md border bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300">
+                            Ganancia bruta: <strong>+${totals.utilidadBruta.toFixed(2)}</strong> ({totals.margenRealPct.toFixed(1)}%)
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* Derecha: Totales fiscales El Salvador */}
+                      <div className="w-full lg:w-[320px] rounded-xl border bg-card p-3 space-y-1.5 text-xs font-mono">
+                        <div className="flex justify-between text-muted-foreground">
+                          <span>Subtotal (sin IVA):</span>
+                          <span className="text-foreground font-semibold">${totals.subtotalSinIva.toFixed(2)}</span>
+                        </div>
+                        <div className="flex justify-between text-muted-foreground">
+                          <span>IVA (13% El Salvador):</span>
+                          <span className="text-foreground font-semibold">${totals.iva13.toFixed(2)}</span>
+                        </div>
+                        {applyRetention1Pct && (
+                          <div className="flex justify-between text-amber-600 dark:text-amber-400">
+                            <span>(-) Retención 1%:</span>
+                            <span className="font-semibold">-${totals.retencion1.toFixed(2)}</span>
+                          </div>
+                        )}
+                        <div className="flex justify-between items-baseline text-base font-black text-primary border-t pt-2 mt-1">
+                          <span>TOTAL OFERTA:</span>
+                          <span>
+                            ${totals.totalCotizado.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="text-[11px] font-semibold text-primary bg-primary/5 border border-primary/15 rounded-lg px-3 py-1.5 flex items-center justify-between gap-2">
+                      <span className="truncate">{numberToSpanishDollars(totals.totalCotizado)}</span>
+                      <span className="text-[10px] text-muted-foreground shrink-0">Texto oficial en PDF</span>
+                    </div>
+                  </div>
+                )}
               </CardContent>
             </Card>
 
