@@ -272,11 +272,16 @@ export default function InstitutionalModule() {
   const [isAuditingTender, setIsAuditingTender] = React.useState(false)
   const [auditResult, setAuditResult] = React.useState<TenderAuditorOutput | null>(null)
 
-  // Vista Rápida 2 Columnas: Pendiente de Ingresar/Enviar vs. Ingresado/Facturado
+  // Vista Rápida 2 Columnas: Pendiente de Ingresar/Enviar vs. Verificado/Ingresado/Facturado
   const [quickBoardSearch, setQuickBoardSearch] = React.useState('')
-  const [quickPendingFilter, setQuickPendingFilter] = React.useState<'all' | 'buy' | 'deliver' | 'invoice'>('all')
-  const [quickDoneFilter, setQuickDoneFilter] = React.useState<'all' | 'bought' | 'delivered' | 'invoiced'>('all')
+  const [quickPendingFilter, setQuickPendingFilter] = React.useState<'all' | 'billed_pending' | 'buy' | 'deliver' | 'invoice'>('all')
+  const [quickDoneFilter, setQuickDoneFilter] = React.useState<'all' | 'verified' | 'bought' | 'delivered' | 'invoiced'>('all')
   const [isQuickBoardCollapsed, setIsQuickBoardCollapsed] = React.useState(false)
+
+  // Buscadores de facturas de compra ingresadas
+  const [purchaseListSearch, setPurchaseListSearch] = React.useState('')
+  const [projectInvoicesTypeFilter, setProjectInvoicesTypeFilter] = React.useState<'all' | 'purchase' | 'sale' | 'remission'>('all')
+  const [historyModalSearch, setHistoryModalSearch] = React.useState('')
 
   React.useEffect(() => {
     setMounted(true)
@@ -3476,6 +3481,25 @@ export default function InstitutionalModule() {
   const handleSaveInvoice = (closeProject: boolean) => {
     if (!mappedData || !selectedProjectId || !currentProject) return
 
+    const docNum = mappedData.invoiceNumber?.trim()
+    const ctrlNum = (mappedData as any).numeroControl?.trim()
+    if (docNum || ctrlNum) {
+      const existingSale = transactions.find(t =>
+        !t.isVoided && t.type === 'sale' && (
+          (docNum && t.invoiceNumber && t.invoiceNumber.trim().toLowerCase() === docNum.toLowerCase()) ||
+          (ctrlNum && t.numeroControl && t.numeroControl.trim().toLowerCase() === ctrlNum.toLowerCase())
+        )
+      )
+      if (existingSale) {
+        toast({
+          title: "⚠️ Factura de Venta Ya Registrada",
+          description: `La factura N° ${docNum || ctrlNum} ya se encuentra ingresada en el sistema.`,
+          variant: "destructive"
+        })
+        return
+      }
+    }
+
     const customer = entities.find(e => e.id === currentProject.customerId)
     const isGC = customer?.isGranContribuyente || false
     const docType = (mappedData.documentType || '01').trim()
@@ -3518,7 +3542,13 @@ export default function InstitutionalModule() {
     }
     
     setMappedData(null)
-    toast({ title: closeProject ? "Proyecto Cerrado y Factura Registrada" : "Factura Parcial Registrada" })
+    setJsonInput('')
+    toast({
+      title: closeProject ? "✅ Proyecto Cerrado y Factura Registrada" : "✅ Factura Registrada (Seguimiento Abierto)",
+      description: closeProject
+        ? "La venta quedó registrada y el proyecto se marcó como completado."
+        : "Ya puedes comparar lo facturado contra lo pendiente de comprar y entregar en la Vista Rápida; los renglones completos quedan como Verificados."
+    })
   }
 
   const handleVoidTransaction = () => {
@@ -3937,28 +3967,56 @@ export default function InstitutionalModule() {
 
                         return (
                           <>
-                            <div className="flex items-center justify-between">
+                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                               <div>
                                 <h4 className="text-sm font-bold text-foreground">Historial de Facturas (JSON)</h4>
                                 <p className="text-[10px] text-muted-foreground">Listado de DTEs y facturas registradas en este proyecto</p>
                               </div>
-                              {projectDups.length > 0 && (
-                                <Button
-                                  variant="destructive"
-                                  size="sm"
-                                  className="h-8 text-xs gap-1.5 font-bold shadow-sm animate-pulse"
-                                  onClick={() => handlePurgeDuplicates(editingProject?.id)}
-                                >
-                                  <Trash2 className="h-3.5 w-3.5" />
-                                  Borrar Repetidas ({projectDups.length})
-                                </Button>
-                              )}
+                              <div className="flex items-center gap-2">
+                                <div className="relative w-full sm:w-[230px]">
+                                  <Search className="absolute left-2.5 top-2 h-3.5 w-3.5 text-muted-foreground" />
+                                  <Input
+                                    value={historyModalSearch}
+                                    onChange={(e) => setHistoryModalSearch(e.target.value)}
+                                    placeholder="Buscar factura, proveedor o ítem..."
+                                    className="h-8 pl-8 text-xs"
+                                  />
+                                </div>
+                                {projectDups.length > 0 && (
+                                  <Button
+                                    variant="destructive"
+                                    size="sm"
+                                    className="h-8 text-xs gap-1.5 font-bold shadow-sm animate-pulse shrink-0"
+                                    onClick={() => handlePurgeDuplicates(editingProject?.id)}
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                    Borrar Repetidas ({projectDups.length})
+                                  </Button>
+                                )}
+                              </div>
                             </div>
 
                             <ScrollArea className="h-[300px] rounded-lg border bg-muted/30 p-4">
-                              {transactions.filter(t => t.projectId === editingProject?.id).length > 0 ? (
+                              {(() => {
+                                const qHist = stripAccents(historyModalSearch);
+                                const histTxs = transactions
+                                  .filter(t => t.projectId === editingProject?.id)
+                                  .filter(tx => {
+                                    if (!qHist) return true;
+                                    return (
+                                      stripAccents(tx.entityName || '').includes(qHist) ||
+                                      stripAccents(tx.invoiceNumber || '').includes(qHist) ||
+                                      stripAccents(tx.numeroControl || '').includes(qHist) ||
+                                      String(tx.totalAmount || '').includes(qHist) ||
+                                      (tx.items || []).some(it =>
+                                        stripAccents(it.description || '').includes(qHist) ||
+                                        stripAccents(it.code || '').includes(qHist)
+                                      )
+                                    );
+                                  });
+                                return histTxs.length > 0 ? (
                                 <div className="space-y-3">
-                                  {transactions.filter(t => t.projectId === editingProject?.id).map((tx) => {
+                                  {histTxs.map((tx) => {
                                     const isDup = dupSet.has(tx.id);
                                     return (
                                       <div 
@@ -4023,9 +4081,10 @@ export default function InstitutionalModule() {
                               ) : (
                                 <div className="flex flex-col items-center justify-center h-full text-muted-foreground opacity-50 space-y-2 py-10">
                                   <ReceiptText className="h-10 w-10" />
-                                  <p className="text-xs italic">No hay facturas procesadas en este proyecto.</p>
+                                  <p className="text-xs italic">No se encontraron facturas con esa búsqueda.</p>
                                 </div>
-                              )}
+                              );
+                              })()}
                             </ScrollArea>
                           </>
                         );
@@ -5812,6 +5871,181 @@ export default function InstitutionalModule() {
                   </Card>
                 </div>
               ) : null}
+
+              {/* BUSCADOR DE FACTURAS DE COMPRA INGRESADAS EN ESTE PROYECTO */}
+              {(() => {
+                const projectPurchaseTxs = projectTransactions
+                  .filter(t => t.type === 'purchase')
+                  .sort((a, b) => new Date(b.issueDate || 0).getTime() - new Date(a.issueDate || 0).getTime());
+                const qPur = stripAccents(purchaseListSearch);
+                const filteredPurchases = projectPurchaseTxs.filter(tx => {
+                  if (!qPur) return true;
+                  return (
+                    stripAccents(tx.entityName || '').includes(qPur) ||
+                    stripAccents(tx.invoiceNumber || '').includes(qPur) ||
+                    stripAccents(tx.numeroControl || '').includes(qPur) ||
+                    (tx.issueDate && new Date(tx.issueDate).toLocaleDateString().includes(qPur)) ||
+                    String(Number(tx.totalAmount || 0).toFixed(2)).includes(qPur) ||
+                    (tx.items || []).some(it =>
+                      stripAccents(it.description || '').includes(qPur) ||
+                      stripAccents(it.code || '').includes(qPur)
+                    )
+                  );
+                });
+
+                return (
+                  <Card className="border-t-4 border-t-blue-500/70 shadow-sm">
+                    <CardHeader className="p-4 pb-3 border-b">
+                      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+                        <div>
+                          <CardTitle className="text-base font-bold flex items-center gap-2">
+                            <ReceiptText className="h-4 w-4 text-blue-500" />
+                            Facturas de Compra Ingresadas en este Proyecto ({projectPurchaseTxs.length})
+                          </CardTitle>
+                          <CardDescription className="text-xs">
+                            Busca al instante por proveedor, código de generación, número de control, fecha, monto o cualquier producto dentro de la factura.
+                          </CardDescription>
+                        </div>
+                        <div className="relative w-full md:w-[360px]">
+                          <Search className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
+                          <Input
+                            value={purchaseListSearch}
+                            onChange={(e) => setPurchaseListSearch(e.target.value)}
+                            placeholder="Buscar factura ingresada (proveedor, N°, producto, $)..."
+                            className="pl-9 pr-8 h-9 text-xs bg-background"
+                          />
+                          {purchaseListSearch && (
+                            <button
+                              type="button"
+                              onClick={() => setPurchaseListSearch('')}
+                              className="absolute right-2.5 top-2.5 text-muted-foreground hover:text-foreground"
+                            >
+                              <X className="h-4 w-4" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </CardHeader>
+                    <CardContent className="p-0">
+                      <div className="max-h-[340px] overflow-y-auto">
+                        <Table className="text-xs">
+                          <TableHeader className="bg-muted/60 sticky top-0 z-10 text-[10px] uppercase">
+                            <TableRow>
+                              <TableHead className="w-[90px]">Fecha</TableHead>
+                              <TableHead className="w-[82px]">Tipo</TableHead>
+                              <TableHead className="min-w-[160px]">Proveedor</TableHead>
+                              <TableHead className="min-w-[230px]">Factura / Productos</TableHead>
+                              <TableHead className="w-[105px] text-right">Total ($)</TableHead>
+                              <TableHead className="w-[140px] text-center">Acciones</TableHead>
+                            </TableRow>
+                          </TableHeader>
+                          <TableBody>
+                            {filteredPurchases.length === 0 ? (
+                              <TableRow>
+                                <TableCell colSpan={6} className="h-20 text-center text-muted-foreground italic">
+                                  {projectPurchaseTxs.length === 0
+                                    ? 'Aún no hay facturas de compra ingresadas en este proyecto.'
+                                    : `No se encontraron facturas de compra que coincidan con "${purchaseListSearch}".`}
+                                </TableCell>
+                              </TableRow>
+                            ) : (
+                              filteredPurchases.map((tx) => (
+                                <TableRow key={tx.id} className="hover:bg-muted/30">
+                                  <TableCell className="whitespace-nowrap text-muted-foreground text-[11px]">
+                                    {tx.issueDate ? new Date(tx.issueDate).toLocaleDateString() : '—'}
+                                  </TableCell>
+                                  <TableCell>
+                                    <Badge
+                                      variant="outline"
+                                      className={cn(
+                                        "text-[9px] font-mono font-bold",
+                                        tx.documentType === '05'
+                                          ? "border-amber-500/50 text-amber-600 bg-amber-500/10"
+                                          : tx.documentType === 'internal'
+                                          ? "border-purple-500/50 text-purple-600 bg-purple-500/10"
+                                          : "border-blue-500/40 text-blue-600 bg-blue-500/10"
+                                      )}
+                                    >
+                                      {tx.documentType === '05'
+                                        ? 'NC (05)'
+                                        : tx.documentType === '03'
+                                        ? 'CCF (03)'
+                                        : tx.documentType === '01'
+                                        ? 'FCF (01)'
+                                        : tx.documentType === '14'
+                                        ? 'FSE (14)'
+                                        : tx.documentType === 'internal'
+                                        ? 'Traslado'
+                                        : 'Compra'}
+                                    </Badge>
+                                  </TableCell>
+                                  <TableCell className="font-semibold max-w-[180px] truncate" title={tx.entityName}>
+                                    {tx.entityName || '—'}
+                                  </TableCell>
+                                  <TableCell className="max-w-[320px]">
+                                    <div className="font-mono text-[10px] text-foreground truncate" title={tx.invoiceNumber}>
+                                      {tx.invoiceNumber || 'S/N'}
+                                      {tx.numeroControl ? ` • ${tx.numeroControl}` : ''}
+                                    </div>
+                                    <div className="text-[10px] text-muted-foreground truncate">
+                                      {(tx.items || []).length} ítem(s):{' '}
+                                      {(tx.items || [])
+                                        .slice(0, 3)
+                                        .map((i) => `${i.quantity}x ${i.description}`)
+                                        .join(' • ')}
+                                    </div>
+                                  </TableCell>
+                                  <TableCell className={cn("text-right font-mono font-bold", tx.totalAmount < 0 ? "text-amber-600" : "text-foreground")}>
+                                    ${Number(tx.totalAmount || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                  </TableCell>
+                                  <TableCell className="text-center">
+                                    <div className="flex items-center justify-center gap-1">
+                                      <Button
+                                        type="button"
+                                        size="icon"
+                                        variant="ghost"
+                                        className="h-7 w-7 text-muted-foreground hover:text-primary"
+                                        onClick={() => setViewingInvoice(tx)}
+                                        title="Ver factura completa"
+                                      >
+                                        <Eye className="h-3.5 w-3.5" />
+                                      </Button>
+                                      <Button
+                                        type="button"
+                                        size="icon"
+                                        variant="ghost"
+                                        className="h-7 w-7 text-muted-foreground hover:text-amber-600"
+                                        onClick={() => setEditingTransaction(tx)}
+                                        title="Editar ítems / convertir sets / reasignar renglones"
+                                      >
+                                        <Pencil className="h-3.5 w-3.5" />
+                                      </Button>
+                                      <Button
+                                        type="button"
+                                        size="icon"
+                                        variant="ghost"
+                                        className="h-7 w-7 text-muted-foreground hover:text-destructive"
+                                        onClick={async () => {
+                                          if (!confirm(`¿Eliminar definitivamente la factura ${tx.invoiceNumber} ($${tx.totalAmount.toFixed(2)})?`)) return;
+                                          await deleteTransaction(db, tx.id);
+                                          toast({ title: "🗑️ Factura eliminada" });
+                                        }}
+                                        title="Eliminar factura"
+                                      >
+                                        <Trash2 className="h-3.5 w-3.5" />
+                                      </Button>
+                                    </div>
+                                  </TableCell>
+                                </TableRow>
+                              ))
+                            )}
+                          </TableBody>
+                        </Table>
+                      </div>
+                    </CardContent>
+                  </Card>
+                );
+              })()}
             </div>
           )}
         </TabsContent>
@@ -5907,12 +6141,13 @@ export default function InstitutionalModule() {
                       className="gap-2 border-amber-500/50 text-amber-600 dark:text-amber-400 hover:bg-amber-500/10 font-bold text-xs w-full sm:w-auto h-9"
                       onClick={() => {
                         setProjectInvoicesSearch('')
+                        setProjectInvoicesTypeFilter('all')
                         setIsProjectInvoicesModalOpen(true)
                       }}
-                      title="Ver y editar manualmente cualquier factura, convertir cajas a unidades o reasignar renglones"
+                      title="Buscar, ver y editar manualmente cualquier factura, convertir sets a unidades o reasignar renglones"
                     >
-                      <Pencil className="h-3.5 w-3.5" />
-                      Editar Facturas Manual ({projectTransactions.length})
+                      <Search className="h-3.5 w-3.5" />
+                      Buscar / Editar Facturas ({projectTransactions.length})
                     </Button>
                     <Button
                      variant="outline"
@@ -5997,13 +6232,19 @@ export default function InstitutionalModule() {
                   const pendingBuyRows = searchedRows.filter((r) => r.costQty < (r.ep.quantity || 1));
                   const pendingDeliverRows = searchedRows.filter((r) => r.deliveredQty < (r.ep.quantity || 1));
                   const pendingInvoiceRows = searchedRows.filter((r) => r.saleQty < (r.ep.quantity || 1));
+                  const billedPendingSupplyRows = searchedRows.filter((r) => {
+                    const req = r.ep.quantity || 1;
+                    return r.saleQty > 0 && (r.costQty < Math.max(req, r.saleQty) || r.deliveredQty < Math.max(req, r.saleQty));
+                  });
                   const allPendingRows = searchedRows.filter((r) => {
                     const req = r.ep.quantity || 1;
                     return r.costQty < req || r.deliveredQty < req || r.saleQty < req;
                   });
 
                   const visiblePendingRows =
-                    quickPendingFilter === 'buy'
+                    quickPendingFilter === 'billed_pending'
+                      ? billedPendingSupplyRows
+                      : quickPendingFilter === 'buy'
                       ? pendingBuyRows
                       : quickPendingFilter === 'deliver'
                       ? pendingDeliverRows
@@ -6011,6 +6252,10 @@ export default function InstitutionalModule() {
                       ? pendingInvoiceRows
                       : allPendingRows;
 
+                  const verifiedRows = searchedRows.filter((r) => {
+                    const req = r.ep.quantity || 1;
+                    return r.costQty >= req && r.deliveredQty >= req && r.saleQty >= req;
+                  });
                   const boughtRows = searchedRows.filter((r) => r.costQty > 0 || r.costTotal > 0);
                   const deliveredRows = searchedRows.filter((r) => r.deliveredQty > 0);
                   const invoicedRows = searchedRows.filter((r) => r.saleQty > 0);
@@ -6019,7 +6264,9 @@ export default function InstitutionalModule() {
                   );
 
                   const visibleDoneRows =
-                    quickDoneFilter === 'bought'
+                    quickDoneFilter === 'verified'
+                      ? verifiedRows
+                      : quickDoneFilter === 'bought'
                       ? boughtRows
                       : quickDoneFilter === 'delivered'
                       ? deliveredRows
@@ -6028,6 +6275,14 @@ export default function InstitutionalModule() {
                       : allDoneRows;
 
                   const totalLines = productRows.length || 1;
+                  const verifiedTotalCount = productRows.filter((r) => {
+                    const req = r.ep.quantity || 1;
+                    return r.costQty >= req && r.deliveredQty >= req && r.saleQty >= req;
+                  }).length;
+                  const billedPendingTotalCount = productRows.filter((r) => {
+                    const req = r.ep.quantity || 1;
+                    return r.saleQty > 0 && (r.costQty < Math.max(req, r.saleQty) || r.deliveredQty < Math.max(req, r.saleQty));
+                  }).length;
                   const pctLinesBought = Math.round(
                     (productRows.filter((r) => r.costQty >= (r.ep.quantity || 1)).length / totalLines) * 100
                   );
@@ -6040,19 +6295,28 @@ export default function InstitutionalModule() {
 
                   return (
                     <div className="space-y-6">
-                      {/* VISTA RÁPIDA DE 2 COLUMNAS: PENDIENTE DE INGRESAR/ENVIAR vs. INGRESADO/FACTURADO */}
+                      {/* VISTA RÁPIDA DE 2 COLUMNAS: PENDIENTE DE INGRESAR/ENVIAR vs. VERIFICADO/INGRESADO/FACTURADO */}
                       {productRows.length > 0 && (
                         <Card className="border-t-4 border-t-primary shadow-sm overflow-hidden">
                           <CardHeader className="p-4 pb-3 border-b bg-muted/20">
                             <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
                               <div className="space-y-1">
-                                <CardTitle className="text-base font-bold flex items-center gap-2">
+                                <CardTitle className="text-base font-bold flex items-center gap-2 flex-wrap">
                                   <Boxes className="h-4 w-4 text-primary" />
-                                  Vista Rápida: Pendiente vs. Ingresado / Facturado
+                                  Vista Rápida: Pendiente vs. Verificado / Ingresado
+                                  {billedPendingTotalCount > 0 && (
+                                    <Badge className="bg-purple-600 text-white text-[10px] font-bold">
+                                      ⚠️ {billedPendingTotalCount} Facturado(s) pend. compra/entrega
+                                    </Badge>
+                                  )}
                                 </CardTitle>
                                 <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
                                   <span>
-                                    Comprado completo: <strong className="text-blue-600 dark:text-blue-400 font-mono">{pctLinesBought}%</strong>
+                                    ✓ Verificados: <strong className="text-emerald-600 dark:text-emerald-400 font-mono">{verifiedTotalCount}/{productRows.length}</strong>
+                                  </span>
+                                  <span>•</span>
+                                  <span>
+                                    Comprado: <strong className="text-blue-600 dark:text-blue-400 font-mono">{pctLinesBought}%</strong>
                                   </span>
                                   <span>•</span>
                                   <span>
@@ -6125,6 +6389,9 @@ export default function InstitutionalModule() {
                                     <div className="flex flex-wrap gap-1">
                                       {[
                                         { id: 'all', label: `Todo (${allPendingRows.length})` },
+                                        ...(billedPendingSupplyRows.length > 0
+                                          ? [{ id: 'billed_pending', label: `⚠️ Fact. sin Compra/Envío (${billedPendingSupplyRows.length})` }]
+                                          : []),
                                         { id: 'buy', label: `Por Comprar (${pendingBuyRows.length})` },
                                         { id: 'deliver', label: `Por Enviar (${pendingDeliverRows.length})` },
                                         { id: 'invoice', label: `Por Facturar (${pendingInvoiceRows.length})` },
@@ -6136,7 +6403,11 @@ export default function InstitutionalModule() {
                                           className={cn(
                                             "px-2 py-0.5 rounded-full text-[10px] font-bold transition-colors border",
                                             quickPendingFilter === pill.id
-                                              ? "bg-amber-600 text-white border-amber-600"
+                                              ? pill.id === 'billed_pending'
+                                                ? "bg-purple-600 text-white border-purple-600"
+                                                : "bg-amber-600 text-white border-amber-600"
+                                              : pill.id === 'billed_pending'
+                                              ? "bg-purple-500/15 text-purple-700 dark:text-purple-300 border-purple-500/40"
                                               : "bg-background/80 text-muted-foreground border-border hover:text-foreground"
                                           )}
                                         >
@@ -6160,11 +6431,15 @@ export default function InstitutionalModule() {
                                         const faltaEnviar = Math.max(0, req - row.deliveredQty);
                                         const faltaFacturar = Math.max(0, req - row.saleQty);
                                         const listoEnBodega = faltaComprar === 0 && faltaEnviar > 0;
+                                        const facturadoConPendiente = row.saleQty > 0 && (faltaComprar > 0 || faltaEnviar > 0);
 
                                         return (
                                           <div
                                             key={`pend-${row.ep.code}-${row.ep.description}`}
-                                            className="px-3 py-2 hover:bg-amber-500/[0.06] transition-colors grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2.5"
+                                            className={cn(
+                                              "px-3 py-2 hover:bg-amber-500/[0.06] transition-colors grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2.5",
+                                              facturadoConPendiente && "bg-purple-500/[0.05]"
+                                            )}
                                           >
                                             <div className="min-w-0 space-y-1">
                                               <div className="flex items-start gap-1.5">
@@ -6179,9 +6454,14 @@ export default function InstitutionalModule() {
                                                 </p>
                                               </div>
                                               <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                                                {facturadoConPendiente && (
+                                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-purple-600 text-white font-bold font-mono">
+                                                    ✓ Facturado: {row.saleQty}/{req}
+                                                  </span>
+                                                )}
                                                 {faltaComprar > 0 && (
                                                   <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-700 dark:text-rose-300 font-bold font-mono">
-                                                    Falta ingresar: {faltaComprar}/{req}
+                                                    Falta comprar: {faltaComprar}/{req}
                                                   </span>
                                                 )}
                                                 {listoEnBodega && (
@@ -6231,14 +6511,14 @@ export default function InstitutionalModule() {
                                   </div>
                                 </div>
 
-                                {/* COLUMNA DERECHA: INGRESADO / ENVIADO / FACTURADO */}
+                                {/* COLUMNA DERECHA: VERIFICADO / INGRESADO / ENVIADO / FACTURADO */}
                                 <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/[0.03] flex flex-col overflow-hidden min-w-0">
                                   <div className="p-3 border-b border-emerald-500/20 bg-emerald-500/10 space-y-2">
                                     <div className="flex items-center justify-between gap-2">
                                       <div className="flex items-center gap-2">
                                         <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
                                         <h4 className="text-xs font-black uppercase tracking-wide text-emerald-800 dark:text-emerald-300">
-                                          Ingresado / Enviado / Facturado
+                                          Verificado / Ingresado / Facturado
                                         </h4>
                                       </div>
                                       <Badge className="bg-emerald-600 text-white font-mono text-[10px]">
@@ -6248,6 +6528,7 @@ export default function InstitutionalModule() {
                                     <div className="flex flex-wrap gap-1">
                                       {[
                                         { id: 'all', label: `Con Avance (${allDoneRows.length})` },
+                                        { id: 'verified', label: `✓ Verificados (${verifiedRows.length})` },
                                         { id: 'bought', label: `Ingresado (${boughtRows.length})` },
                                         { id: 'delivered', label: `Enviado (${deliveredRows.length})` },
                                         { id: 'invoiced', label: `Facturado (${invoicedRows.length})` },
@@ -6275,7 +6556,7 @@ export default function InstitutionalModule() {
                                         <Package className="h-8 w-8 mx-auto opacity-30" />
                                         <p className="font-bold text-foreground">Sin movimientos registrados aún</p>
                                         <p className="text-[11px]">
-                                          Aquí aparecerán los productos en cuanto ingreses compras, remisiones o facturas de venta.
+                                          Aquí aparecerán los productos verificados, comprados, enviados o facturados.
                                         </p>
                                       </div>
                                     ) : (
@@ -6284,6 +6565,7 @@ export default function InstitutionalModule() {
                                         const fullyBought = row.costQty >= req;
                                         const fullyDelivered = row.deliveredQty >= req;
                                         const fullyInvoiced = row.saleQty >= req;
+                                        const isVerified = fullyBought && fullyDelivered && fullyInvoiced;
 
                                         return (
                                           <div
@@ -6297,7 +6579,10 @@ export default function InstitutionalModule() {
                                                 expectedPrice: row.ep.unitPrice,
                                               })
                                             }}
-                                            className="px-3 py-2 hover:bg-emerald-500/[0.07] transition-colors cursor-pointer grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2.5"
+                                            className={cn(
+                                              "px-3 py-2 hover:bg-emerald-500/[0.07] transition-colors cursor-pointer grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2.5",
+                                              isVerified && "bg-emerald-500/[0.06]"
+                                            )}
                                           >
                                             <div className="min-w-0 space-y-1">
                                               <div className="flex items-start gap-1.5">
@@ -6312,6 +6597,11 @@ export default function InstitutionalModule() {
                                                 </p>
                                               </div>
                                               <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono">
+                                                {isVerified && (
+                                                  <span className="px-1.5 py-0.5 rounded font-black bg-emerald-600 text-white">
+                                                    ✓ VERIFICADO
+                                                  </span>
+                                                )}
                                                 {(row.costQty > 0 || row.costTotal > 0) && (
                                                   <span
                                                     className={cn(
@@ -6459,15 +6749,34 @@ export default function InstitutionalModule() {
                                   const reqQty = row.ep.quantity || 1;
                                   const pctDelivered = Math.min(Math.round((row.deliveredQty / reqQty) * 100), 100);
                                   const isComplete = row.deliveredQty >= reqQty;
+                                  const isVerified = row.costQty >= reqQty && row.deliveredQty >= reqQty && row.saleQty >= reqQty;
+                                  const isBilledPending = row.saleQty > 0 && (row.costQty < reqQty || row.deliveredQty < reqQty);
                                   const isExpanded = !!expandedKitCodes[row.ep.code];
 
                                   let isStocked = false;
                                   let statusBadge = null;
 
-                                  if (isComplete) {
+                                  if (isVerified) {
+                                    statusBadge = (
+                                      <Badge className="bg-emerald-600 hover:bg-emerald-700 text-white text-[9px] font-black" title="Comprado, entregado y facturado al 100%">
+                                        ✓ VERIFICADO
+                                      </Badge>
+                                    );
+                                  } else if (isBilledPending) {
+                                    const missBuy = Math.max(0, reqQty - row.costQty);
+                                    const missDel = Math.max(0, reqQty - row.deliveredQty);
+                                    statusBadge = (
+                                      <Badge
+                                        className="bg-purple-600 hover:bg-purple-700 text-white text-[9px] font-bold"
+                                        title={`Ya facturado (${row.saleQty}/${reqQty}). Pendiente: ${missBuy > 0 ? `comprar ${missBuy} u.` : ''}${missBuy > 0 && missDel > 0 ? ' y ' : ''}${missDel > 0 ? `entregar ${missDel} u.` : ''}`}
+                                      >
+                                        FACT. · PEND. {missBuy > 0 && missDel > 0 ? 'COMPRA/ENVÍO' : missBuy > 0 ? 'COMPRA' : 'ENVÍO'}
+                                      </Badge>
+                                    );
+                                  } else if (isComplete) {
                                     statusBadge = (
                                       <Badge className="bg-emerald-600 hover:bg-emerald-700 text-white text-[9px] font-bold">
-                                        ✓ CUMPLIDO
+                                        ✓ ENTREGADO
                                       </Badge>
                                     );
                                   } else if (row.isKit && row.childComponents.length > 0) {
@@ -6910,22 +7219,32 @@ export default function InstitutionalModule() {
                                 <TableRow>
                                   <TableHead className="font-bold">Producto OC</TableHead>
                                   <TableHead className="text-right">Cotizado (OC)</TableHead>
+                                  <TableHead className="text-right text-rose-600">Comprado</TableHead>
                                   <TableHead className="text-right text-blue-600">Enviado (Remisión)</TableHead>
                                   <TableHead className="text-right text-green-600">Facturado (DTE)</TableHead>
+                                  <TableHead className="text-center">Pend. Comprar</TableHead>
                                   <TableHead className="text-center">Pend. Enviar</TableHead>
-                                  <TableHead className="text-center">Por Facturar</TableHead>
+                                  <TableHead className="text-center">Estado Comparativo</TableHead>
                                   <TableHead className="text-center">Detalle</TableHead>
                                 </TableRow>
                               </TableHeader>
                               <TableBody>
-                                {productRows.map((r, idx) => (
-                                  <TableRow key={idx} className="hover:bg-muted/30">
+                                {productRows.map((r, idx) => {
+                                  const req = r.ep.quantity || 1;
+                                  const pendBuy = Math.max(0, req - r.costQty);
+                                  const isVerifiedRow = pendBuy === 0 && r.pendingDeliver <= 0 && r.saleQty >= req;
+                                  const isBilledMissingSupply = r.saleQty > 0 && (pendBuy > 0 || r.pendingDeliver > 0);
+                                  return (
+                                  <TableRow key={idx} className={cn("hover:bg-muted/30", isVerifiedRow && "bg-emerald-500/[0.04]", isBilledMissingSupply && "bg-purple-500/[0.04]")}>
                                     <TableCell className="font-medium max-w-[220px] truncate" title={r.ep.description}>
                                       <span className="font-bold">{r.ep.code || 'S/C'}</span> - {r.ep.description}
                                     </TableCell>
                                     <TableCell className="text-right font-semibold">
                                       {r.ep.quantity}
                                       <span className="block text-[9px] text-muted-foreground">${(r.ep.quantity * r.ep.unitPrice).toFixed(2)}</span>
+                                    </TableCell>
+                                    <TableCell className="text-right text-rose-600 font-bold font-mono">
+                                      {r.costQty}
                                     </TableCell>
                                     <TableCell className="text-right text-blue-600 font-bold">
                                       {r.deliveredQty}
@@ -6934,33 +7253,54 @@ export default function InstitutionalModule() {
                                     <TableCell className="text-right text-green-600 font-bold">
                                       {r.saleQty}
                                     </TableCell>
+
+                                    {/* Pendiente Comprar */}
+                                    <TableCell className="text-center">
+                                      {pendBuy > 0 ? (
+                                        <Badge variant="outline" className="text-[9px] bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/30 font-mono">
+                                          {pendBuy} por comprar
+                                        </Badge>
+                                      ) : (
+                                        <Badge variant="outline" className="text-[9px] bg-emerald-500/10 text-emerald-600 border-emerald-500/30">
+                                          ✓ Comprado
+                                        </Badge>
+                                      )}
+                                    </TableCell>
                                     
                                     {/* Pendiente Enviar */}
                                     <TableCell className="text-center">
                                       {r.pendingDeliver > 0 ? (
-                                        <Badge variant="outline" className="text-[9px] bg-amber-50 text-amber-700 border-amber-200">
+                                        <Badge variant="outline" className="text-[9px] bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/30 font-mono">
                                           {r.pendingDeliver} por enviar
                                         </Badge>
                                       ) : r.pendingDeliver < 0 ? (
-                                        <Badge variant="outline" className="text-[9px] bg-purple-50 text-purple-700 border-purple-200">
+                                        <Badge variant="outline" className="text-[9px] bg-purple-500/10 text-purple-600 border-purple-500/30">
                                           +{Math.abs(r.pendingDeliver)} sobre-entrega
                                         </Badge>
                                       ) : (
-                                        <Badge variant="outline" className="text-[9px] bg-green-50 text-green-700 border-green-200">
-                                          Completado
+                                        <Badge variant="outline" className="text-[9px] bg-emerald-500/10 text-emerald-600 border-emerald-500/30">
+                                          ✓ Enviado
                                         </Badge>
                                       )}
                                     </TableCell>
 
-                                    {/* Por Facturar */}
+                                    {/* Estado Comparativo */}
                                     <TableCell className="text-center">
-                                      {r.pendingInvoice > 0 ? (
+                                      {isVerifiedRow ? (
+                                        <Badge className="text-[9px] bg-emerald-600 text-white font-black">
+                                          ✓ VERIFICADO
+                                        </Badge>
+                                      ) : isBilledMissingSupply ? (
+                                        <Badge className="text-[9px] bg-purple-600 text-white font-bold">
+                                          Facturado · Pend. {pendBuy > 0 && r.pendingDeliver > 0 ? 'Compra/Envío' : pendBuy > 0 ? 'Compra' : 'Envío'}
+                                        </Badge>
+                                      ) : r.saleQty < req && r.deliveredQty > r.saleQty ? (
                                         <Badge className="text-[9px] bg-blue-600 text-white">
-                                          {r.pendingInvoice} por facturar
+                                          {r.deliveredQty - r.saleQty} por facturar
                                         </Badge>
                                       ) : (
                                         <Badge variant="secondary" className="text-[9px]">
-                                          Facturado
+                                          Por facturar ({Math.max(0, req - r.saleQty)})
                                         </Badge>
                                       )}
                                     </TableCell>
@@ -6982,7 +7322,8 @@ export default function InstitutionalModule() {
                                       </Button>
                                     </TableCell>
                                   </TableRow>
-                                ))}
+                                  );
+                                })}
                               </TableBody>
                             </Table>
                           </div>
@@ -7185,10 +7526,102 @@ export default function InstitutionalModule() {
                                     </div>
                                   )}
 
-                                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                                   <Button variant="outline" className="w-full" onClick={() => handleSaveInvoice(false)}>Guardar Parcial</Button>
-                                   <Button className="w-full bg-primary" onClick={() => handleSaveInvoice(true)}>Cerrar Proyecto y Guardar</Button>
-                                 </div>
+                                  {(() => {
+                                    // Comparación previa de los ítems de esta factura de venta vs. lo ya comprado y entregado
+                                    const saleCheck = (mappedData.items || []).map((it, idx) => {
+                                      const ep = getMatchingExpectedProduct(it, currentProject?.expectedProducts || [])
+                                      const row = ep
+                                        ? currentProjectAnalytics.productRows.find(
+                                            (r) => r.ep.code === ep.code || r.ep.description === ep.description
+                                          )
+                                        : null
+                                      const billedNow = Number(it.quantity) || 0
+                                      const totalBilledAfter = (row?.saleQty || 0) + billedNow
+                                      const boughtNow = row?.costQty || 0
+                                      const deliveredNow = row?.deliveredQty || 0
+                                      const pendingBuy = Math.max(0, totalBilledAfter - boughtNow)
+                                      const pendingDel = Math.max(0, totalBilledAfter - deliveredNow)
+                                      return {
+                                        idx,
+                                        code: ep?.code || it.code || `Ítem ${idx + 1}`,
+                                        desc: it.description || ep?.description || 'Producto',
+                                        billedNow,
+                                        pendingBuy,
+                                        pendingDel,
+                                        verified: pendingBuy === 0 && pendingDel === 0,
+                                      }
+                                    })
+                                    const pendingSupplyList = saleCheck.filter((x) => !x.verified)
+                                    const verifiedList = saleCheck.filter((x) => x.verified)
+
+                                    return (
+                                      <>
+                                        {saleCheck.length > 0 && (
+                                          <div
+                                            className={cn(
+                                              "p-3 rounded-lg border text-[11px] space-y-2",
+                                              pendingSupplyList.length > 0
+                                                ? "bg-amber-500/10 border-amber-500/40"
+                                                : "bg-emerald-500/10 border-emerald-500/40"
+                                            )}
+                                          >
+                                            <div className="flex items-center justify-between gap-2 font-bold">
+                                              <span className={pendingSupplyList.length > 0 ? "text-amber-700 dark:text-amber-300" : "text-emerald-700 dark:text-emerald-300"}>
+                                                {pendingSupplyList.length > 0
+                                                  ? `⚠️ Facturación con Compras / Entregas Pendientes (${pendingSupplyList.length} de ${saleCheck.length})`
+                                                  : `✓ Todos los ítems facturados ya están Comprados y Entregados (${verifiedList.length})`}
+                                              </span>
+                                              <Badge variant="outline" className="text-[9px] font-mono">
+                                                ✓ {verifiedList.length} Verificados
+                                              </Badge>
+                                            </div>
+                                            {pendingSupplyList.length > 0 && (
+                                              <div className="space-y-1 max-h-[120px] overflow-y-auto pr-1">
+                                                <p className="text-[10px] text-muted-foreground">
+                                                  Puedes ingresar esta factura normalmente sin cerrar el proyecto: estos productos quedarán marcados para dar seguimiento a lo pendiente de comprar/entregar, y los demás como <strong>✓ Verificados</strong>:
+                                                </p>
+                                                {pendingSupplyList.slice(0, 6).map((p) => (
+                                                  <div key={p.idx} className="flex items-center justify-between gap-2 bg-background/70 px-2 py-1 rounded text-[10px] font-mono">
+                                                    <span className="truncate font-sans font-medium">
+                                                      <strong>[{p.code}]</strong> {p.desc}
+                                                    </span>
+                                                    <span className="shrink-0 flex items-center gap-1.5">
+                                                      {p.pendingBuy > 0 && <span className="text-rose-600 dark:text-rose-400 font-bold">Falta comprar: {p.pendingBuy}</span>}
+                                                      {p.pendingDel > 0 && <span className="text-amber-600 dark:text-amber-400 font-bold">Falta enviar: {p.pendingDel}</span>}
+                                                    </span>
+                                                  </div>
+                                                ))}
+                                                {pendingSupplyList.length > 6 && (
+                                                  <p className="text-[10px] text-muted-foreground italic">
+                                                    ...y {pendingSupplyList.length - 6} ítem(s) más.
+                                                  </p>
+                                                )}
+                                              </div>
+                                            )}
+                                          </div>
+                                        )}
+
+                                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                          <Button
+                                            variant={pendingSupplyList.length > 0 ? "default" : "outline"}
+                                            className="w-full font-bold text-xs"
+                                            onClick={() => handleSaveInvoice(false)}
+                                          >
+                                            {pendingSupplyList.length > 0
+                                              ? "Guardar Factura (Seguir Comprando / Entregando)"
+                                              : "Guardar Factura Parcial"}
+                                          </Button>
+                                          <Button
+                                            variant={pendingSupplyList.length > 0 ? "outline" : "default"}
+                                            className="w-full font-bold text-xs"
+                                            onClick={() => handleSaveInvoice(true)}
+                                          >
+                                            Cerrar Proyecto y Guardar
+                                          </Button>
+                                        </div>
+                                      </>
+                                    )
+                                  })()}
                                </>
                              )
                            })()}
@@ -8328,13 +8761,38 @@ export default function InstitutionalModule() {
             </CardDescription>
           </DialogHeader>
 
-          <div className="py-2 shrink-0">
-            <Input
-              placeholder="Buscar por proveedor, número de factura o producto..."
-              value={projectInvoicesSearch}
-              onChange={(e) => setProjectInvoicesSearch(e.target.value)}
-              className="h-9 text-xs"
-            />
+          <div className="py-2 shrink-0 flex flex-col sm:flex-row gap-2">
+            <div className="relative flex-1">
+              <Search className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
+              <Input
+                placeholder="Buscar por proveedor, código de generación, N° control, fecha, monto o producto..."
+                value={projectInvoicesSearch}
+                onChange={(e) => setProjectInvoicesSearch(e.target.value)}
+                className="h-9 pl-9 text-xs"
+              />
+            </div>
+            <div className="flex items-center gap-1 flex-wrap">
+              {[
+                { id: 'all', label: `Todas (${projectTransactions.length})` },
+                { id: 'purchase', label: `Compras (${projectTransactions.filter(t => t.type === 'purchase').length})` },
+                { id: 'sale', label: `Ventas (${projectTransactions.filter(t => t.type === 'sale').length})` },
+                { id: 'remission', label: `Remisiones (${projectTransactions.filter(t => t.type === 'remission').length})` },
+              ].map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setProjectInvoicesTypeFilter(tab.id as any)}
+                  className={cn(
+                    "px-2.5 h-9 rounded-md text-[11px] font-bold border transition-colors",
+                    projectInvoicesTypeFilter === tab.id
+                      ? "bg-primary text-primary-foreground border-primary"
+                      : "bg-background text-muted-foreground border-border hover:text-foreground"
+                  )}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
           </div>
 
           <div className="flex-1 overflow-y-auto border rounded-lg">
@@ -8353,11 +8811,18 @@ export default function InstitutionalModule() {
                 {(() => {
                   const q = stripAccents(projectInvoicesSearch)
                   const filtered = projectTransactions.filter(tx => {
+                    if (projectInvoicesTypeFilter !== 'all' && tx.type !== projectInvoicesTypeFilter) return false
                     if (!q) return true
                     return (
                       stripAccents(tx.entityName || '').includes(q) ||
                       stripAccents(tx.invoiceNumber || '').includes(q) ||
-                      (tx.items || []).some(it => stripAccents(it.description || '').includes(q))
+                      stripAccents(tx.numeroControl || '').includes(q) ||
+                      (tx.issueDate && new Date(tx.issueDate).toLocaleDateString().includes(q)) ||
+                      String(Number(tx.totalAmount || 0).toFixed(2)).includes(q) ||
+                      (tx.items || []).some(it =>
+                        stripAccents(it.description || '').includes(q) ||
+                        stripAccents(it.code || '').includes(q)
+                      )
                     )
                   })
 
@@ -8403,6 +8868,16 @@ export default function InstitutionalModule() {
                         <div className="flex items-center justify-end gap-1.5">
                           <Button
                             type="button"
+                            size="icon"
+                            variant="outline"
+                            className="h-7 w-7 text-muted-foreground hover:text-primary"
+                            onClick={() => setViewingInvoice(tx)}
+                            title="Ver representación gráfica de esta factura"
+                          >
+                            <Eye className="h-3.5 w-3.5" />
+                          </Button>
+                          <Button
+                            type="button"
                             size="sm"
                             variant="outline"
                             className="h-7 px-2.5 text-[11px] font-bold gap-1 border-amber-500/50 text-amber-600 hover:bg-amber-500 hover:text-white"
@@ -8410,7 +8885,7 @@ export default function InstitutionalModule() {
                               setEditingTransaction(tx)
                             }}
                           >
-                            <Pencil className="h-3 w-3" /> Editar Ítems / Cajas
+                            <Pencil className="h-3 w-3" /> Editar
                           </Button>
                           <Button
                             type="button"
